@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import ApiToken, User
+from app.services.errors import AppError
+from app.services.geo import get_city_center
+from app.services.guardrails import normalize_allergens, normalize_city, normalize_diet
+from app.services.security import (
+    generate_opaque_token,
+    hash_password,
+    hash_token,
+    token_expiry,
+    verify_password,
+)
+
+
+def serialize_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "address": user.address,
+        "city": user.city,
+        "lat": round(user.lat, 5),
+        "lng": round(user.lng, 5),
+        "diet": user.diet,
+        "allergens": list(user.allergens or []),
+        "budget": user.budget,
+        "is_eval": user.is_eval,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+def issue_token(db: Session, user: User, label: str = "session") -> str:
+    raw = generate_opaque_token()
+    tok = ApiToken(
+        token_hash=hash_token(raw),
+        user_id=user.id,
+        label=label,
+        expires_at=token_expiry(),
+    )
+    db.add(tok)
+    db.commit()
+    return raw
+
+
+def signup_user(
+    db: Session,
+    *,
+    email: str,
+    password: str,
+    name: str = "Twiggy User",
+    address: str | None = None,
+    city: str = "Bengaluru",
+    diet: str = "veg",
+    allergens: list[str] | None = None,
+    budget: int = 500,
+) -> tuple[User, str]:
+    clean_email = email.strip().lower()
+    if "@" not in clean_email:
+        raise AppError("INVALID_EMAIL", "Please provide a valid email address.", http_status=400)
+    if len(password) < 6:
+        raise AppError("WEAK_PASSWORD", "Password must be at least 6 characters.", http_status=400)
+    existing = db.scalar(select(User).where(User.email == clean_email))
+    if existing:
+        raise AppError("EMAIL_EXISTS", "An account with this email already exists.", "Try logging in instead.", 409)
+
+    norm_city = normalize_city(city)
+    norm_diet = normalize_diet(diet)
+    norm_allergens = normalize_allergens(allergens)
+    lat, lng = get_city_center(db, norm_city)
+
+    user = User(
+        email=clean_email,
+        name=(name or "Twiggy User").strip()[:120],
+        password_hash=hash_password(password),
+        address=(address or f"{norm_city} City Centre").strip()[:500],
+        city=norm_city,
+        lat=lat,
+        lng=lng,
+        diet=norm_diet,
+        allergens=norm_allergens,
+        budget=max(50, int(budget)),
+        is_eval=False,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = issue_token(db, user, label="signup")
+    return user, token
+
+
+def login_user(db: Session, *, email: str, password: str) -> tuple[User, str]:
+    clean_email = email.strip().lower()
+    user = db.scalar(select(User).where(User.email == clean_email))
+    if not user or not verify_password(password, user.password_hash):
+        raise AppError("INVALID_CREDENTIALS", "Invalid email or password.", http_status=401)
+    token = issue_token(db, user, label="login")
+    return user, token
+
+
+def create_eval_user_token(
+    db: Session,
+    *,
+    diet: str = "veg",
+    allergens: list[str] | None = None,
+    city: str = "Bengaluru",
+    budget: int = 500,
+    address: str | None = None,
+) -> tuple[User, str]:
+    norm_city = normalize_city(city)
+    norm_diet = normalize_diet(diet)
+    norm_allergens = normalize_allergens(allergens)
+    lat, lng = get_city_center(db, norm_city)
+
+    uid = uuid.uuid4().hex[:12]
+    user = User(
+        email=f"eval-{uid}@twiggy.local",
+        name=f"Eval User ({norm_city})",
+        password_hash=hash_password(uuid.uuid4().hex),
+        address=(address or f"{norm_city} City Centre").strip()[:500],
+        city=norm_city,
+        lat=lat,
+        lng=lng,
+        diet=norm_diet,
+        allergens=norm_allergens,
+        budget=max(1, int(budget)),
+        is_eval=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = issue_token(db, user, label="eval")
+    return user, token
+
+
+def update_user_profile(
+    db: Session,
+    user: User,
+    *,
+    name: str | None = None,
+    address: str | None = None,
+    city: str | None = None,
+    diet: str | None = None,
+    allergens: list[str] | None = None,
+    budget: int | None = None,
+) -> User:
+    if name is not None:
+        user.name = name.strip()[:120] or user.name
+    if address is not None:
+        user.address = address.strip()[:500] or user.address
+    if city is not None:
+        norm_city = normalize_city(city)
+        if norm_city != user.city:
+            user.city = norm_city
+            user.lat, user.lng = get_city_center(db, norm_city)
+    if diet is not None:
+        user.diet = normalize_diet(diet)
+    if allergens is not None:
+        user.allergens = normalize_allergens(allergens)
+    if budget is not None:
+        if budget < 50:
+            raise AppError("INVALID_BUDGET", "Budget must be at least ₹50.", http_status=400)
+        user.budget = int(budget)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def resolve_user_from_token(db: Session, raw_token: str) -> User | None:
+    if not raw_token:
+        return None
+    hashed = hash_token(raw_token.strip())
+    tok = db.scalar(select(ApiToken).where(ApiToken.token_hash == hashed))
+    if not tok or tok.revoked_at is not None:
+        return None
+    exp = tok.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp <= datetime.now(timezone.utc):
+        return None
+    return db.get(User, tok.user_id)
+
+
+def revoke_token(db: Session, raw_token: str) -> bool:
+    hashed = hash_token(raw_token.strip())
+    tok = db.scalar(select(ApiToken).where(ApiToken.token_hash == hashed))
+    if not tok:
+        return False
+    tok.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+    return True

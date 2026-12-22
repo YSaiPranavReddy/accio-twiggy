@@ -1,0 +1,10 @@
+[project]
+name = "twiggy-genie-backend"
+version = "1.0.0"
+description = "Twiggy Genie Commerce API, MCP Server, and LangGraph Ordering Agent"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
