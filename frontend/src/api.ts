@@ -1,4 +1,15 @@
-import type { CartData, Dish, OrderData, PreferencesSummary, RestaurantItem, User } from "./types";
+import type {
+  CartData,
+  ConstraintTrackerState,
+  Dish,
+  EvalRunData,
+  EvalSummary,
+  OrderData,
+  PreferencesSummary,
+  RecommendationCard,
+  RestaurantItem,
+  User,
+} from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 
@@ -131,6 +142,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ session_id, action: "cancel" }),
     }),
+
+  getConstraints: (sessionId?: string | null) =>
+    request<ConstraintTrackerState>(
+      sessionId ? `/api/constraints?session_id=${encodeURIComponent(sessionId)}` : "/api/constraints",
+    ),
+
+  getRecommendations: (params: Record<string, string | number | boolean | undefined>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== "" && v !== false) qs.set(k, String(v));
+    });
+    return request<{ total_candidates: number; quantity: number; recommendations: RecommendationCard[] }>(
+      `/api/recommendations?${qs.toString()}`,
+    );
+  },
+
+  getEvalsSummary: () =>
+    request<{ available_modes: string[]; runs: Record<string, EvalSummary> }>("/api/evals/summary"),
+
+  getEvalRun: (mode: "agent" | "guardrails") => request<EvalRunData>(`/api/evals/runs/${mode}`),
 };
 
 export interface SSEHandlers {

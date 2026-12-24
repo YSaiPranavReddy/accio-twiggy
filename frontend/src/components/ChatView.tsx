@@ -15,13 +15,23 @@ import {
   Wrench,
 } from "lucide-react";
 import { api, streamChat, streamConfirm, subscribeOrderStream } from "../api";
-import type { CartData, ChatMessage, OrderData, ToolTraceEntry, User } from "../types";
+import type {
+  CartData,
+  ChatMessage,
+  ConstraintTrackerState,
+  OrderData,
+  RecommendationCard,
+  ToolTraceEntry,
+  User,
+} from "../types";
+import { RecommendationCards } from "./RecommendationCards";
 
 interface Props {
   user: User;
   llmConfigured: boolean;
   onCartUpdate: (cart: CartData) => void;
   onOrderUpdate: (order: OrderData) => void;
+  onConstraintsUpdate: (constraints: ConstraintTrackerState) => void;
 }
 
 const STARTER_PROMPTS = [
@@ -164,7 +174,13 @@ export const OrderCardInline: React.FC<{ order: OrderData; onCancel?: (id: strin
   );
 };
 
-export const ChatView: React.FC<Props> = ({ user, llmConfigured, onCartUpdate, onOrderUpdate }) => {
+export const ChatView: React.FC<Props> = ({
+  user,
+  llmConfigured,
+  onCartUpdate,
+  onOrderUpdate,
+  onConstraintsUpdate,
+}) => {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -260,6 +276,13 @@ export const ChatView: React.FC<Props> = ({ user, llmConfigured, onCartUpdate, o
               );
             } else if (event === "cart") {
               onCartUpdate(data as CartData);
+            } else if (event === "constraints") {
+              onConstraintsUpdate(data as ConstraintTrackerState);
+            } else if (event === "recommendations") {
+              const items = (data?.items || []) as RecommendationCard[];
+              setMessages((prev) =>
+                prev.map((m) => (m.id === aiMsgId ? { ...m, recommendations: items } : m)),
+              );
             } else if (event === "token") {
               fullText += data.text || "";
               setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, content: fullText } : m)));
@@ -479,6 +502,18 @@ export const ChatView: React.FC<Props> = ({ user, llmConfigured, onCartUpdate, o
                 </div>
 
                 {m.order && <OrderCardInline order={m.order} onCancel={handleCancelOrder} />}
+                {m.recommendations && m.recommendations.length > 0 && (
+                  <RecommendationCards
+                    cards={m.recommendations}
+                    onAddToCart={async (card) => {
+                      const updated = await api.setCartItem(card.dish_id, card.quantity || 1);
+                      onCartUpdate(updated);
+                    }}
+                    onShowAlternatives={(card) => {
+                      sendMessage(`Show me safe alternatives to ${card.dish_name} from another dish or restaurant`);
+                    }}
+                  />
+                )}
               </div>
               {m.role === "user" && (
                 <div className="w-8 h-8 rounded-xl bg-stone-200 text-ink-700 flex items-center justify-center shrink-0 mt-0.5">

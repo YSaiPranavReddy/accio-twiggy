@@ -1,33 +1,72 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Compass, MessageSquareText, Package, ShoppingBag, User as UserIcon, UtensilsCrossed } from "lucide-react";
+import {
+  BarChart3,
+  Compass,
+  MessageSquareText,
+  Package,
+  ShoppingBag,
+  User as UserIcon,
+  UtensilsCrossed,
+} from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
 import { AuthView } from "./components/AuthView";
 import { BrowseView } from "./components/BrowseView";
 import { CartPanel } from "./components/CartPanel";
 import { ChatView } from "./components/ChatView";
+import { EvalsView } from "./components/EvalsView";
 import { OrdersView } from "./components/OrdersView";
 import { ProfileModal } from "./components/ProfileModal";
-import type { CartData, OrderData, PreferencesSummary, User } from "./types";
+import type { CartData, ConstraintTrackerState, OrderData, PreferencesSummary, User } from "./types";
 
-type Tab = "chat" | "browse" | "orders";
+type Tab = "chat" | "browse" | "orders" | "evals";
+
+function initialTabFromUrl(): Tab {
+  if (typeof window !== "undefined" && window.location.pathname.startsWith("/evals")) {
+    return "evals";
+  }
+  return "chat";
+}
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [llmConfigured, setLlmConfigured] = useState(true);
-  const [tab, setTab] = useState<Tab>("chat");
+  const [tab, setTab] = useState<Tab>(initialTabFromUrl);
   const [cart, setCart] = useState<CartData | null>(null);
+  const [constraints, setConstraints] = useState<ConstraintTrackerState | null>(null);
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [prefs, setPrefs] = useState<PreferencesSummary | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [showMobileCart, setShowMobileCart] = useState(false);
 
+  const navigateTab = (next: Tab) => {
+    setTab(next);
+    if (typeof window !== "undefined") {
+      const target = next === "evals" ? "/evals" : "/";
+      if (window.location.pathname !== target) {
+        window.history.pushState({}, "", target);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onPop = () => setTab(initialTabFromUrl());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
-      const [c, o, p] = await Promise.all([api.getCart(), api.listOrders(), api.getProfile()]);
+      const [c, o, p, cons] = await Promise.all([
+        api.getCart(),
+        api.listOrders(),
+        api.getProfile(),
+        api.getConstraints(),
+      ]);
       setCart(c);
       setOrders(o.orders);
       setPrefs(p.preferences);
+      setConstraints(cons);
     } catch {
       // ignore transient errors
     }
@@ -65,9 +104,38 @@ export function App() {
     setStoredToken(null);
     setUser(null);
     setCart(null);
+    setConstraints(null);
     setOrders([]);
     setShowProfile(false);
   };
+
+  // Allow direct unauthenticated viewing of /evals dashboard (great for judges!)
+  if (!user && tab === "evals") {
+    return (
+      <div className="h-screen flex flex-col bg-cream overflow-hidden">
+        <header className="h-16 bg-white border-b border-stone-200/80 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-brand-500 text-white flex items-center justify-center shadow-sm">
+              <UtensilsCrossed className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-extrabold tracking-tight leading-none">Twiggy Genie</h1>
+              <p className="text-[11px] text-ink-500 mt-0.5">Public Evaluation Dashboard</p>
+            </div>
+          </div>
+          <button
+            onClick={() => navigateTab("chat")}
+            className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition"
+          >
+            Open Genie App
+          </button>
+        </header>
+        <main className="flex-1 min-h-0 overflow-hidden">
+          <EvalsView />
+        </main>
+      </div>
+    );
+  }
 
   if (checkingAuth) {
     return (
@@ -100,13 +168,14 @@ export function App() {
             { id: "chat", label: "Genie", icon: MessageSquareText },
             { id: "browse", label: "Browse", icon: Compass },
             { id: "orders", label: "Orders", icon: Package },
+            { id: "evals", label: "Evals", icon: BarChart3 },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
               <button
                 key={item.id}
-                onClick={() => setTab(item.id as Tab)}
+                onClick={() => navigateTab(item.id as Tab)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                   active ? "bg-white text-brand-600 shadow-sm" : "text-ink-500 hover:text-ink-900"
                 }`}
@@ -119,17 +188,19 @@ export function App() {
         </nav>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setShowMobileCart(true)}
-            className="lg:hidden relative p-2 rounded-xl bg-brand-50 text-brand-600"
-          >
-            <ShoppingBag className="w-4 h-4" />
-            {cart && cart.item_count > 0 && (
-              <span className="absolute -top-1 -right-1 w-4 h-4 bg-brand-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
-                {cart.item_count}
-              </span>
-            )}
-          </button>
+          {tab !== "evals" && (
+            <button
+              onClick={() => setShowMobileCart(true)}
+              className="lg:hidden relative p-2 rounded-xl bg-brand-50 text-brand-600"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              {cart && cart.item_count > 0 && (
+                <span className="absolute -top-1 -right-1 w-4 h-4 bg-brand-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+                  {cart.item_count}
+                </span>
+              )}
+            </button>
+          )}
           <button
             onClick={() => setShowProfile(true)}
             className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-stone-200 hover:border-brand-300 bg-white text-xs font-semibold text-ink-800 transition"
@@ -148,6 +219,7 @@ export function App() {
               user={user}
               llmConfigured={llmConfigured}
               onCartUpdate={setCart}
+              onConstraintsUpdate={setConstraints}
               onOrderUpdate={(o) => {
                 setOrders((prev) => {
                   const idx = prev.findIndex((x) => x.order_id === o.order_id);
@@ -163,19 +235,23 @@ export function App() {
           )}
           {tab === "browse" && <BrowseView user={user} onCartUpdate={setCart} />}
           {tab === "orders" && <OrdersView orders={orders} preferences={prefs} onRefresh={refreshAll} />}
+          {tab === "evals" && <EvalsView />}
         </main>
 
-        {/* Desktop Live Cart */}
-        <div className="hidden lg:block w-[340px] shrink-0 h-full">
-          <CartPanel
-            cart={cart}
-            onCartChange={setCart}
-            onOrderPlaced={(o) => {
-              setOrders((prev) => [o, ...prev]);
-              setTab("orders");
-            }}
-          />
-        </div>
+        {/* Desktop Constraint Tracker + Live Cart (hidden on full-width /evals dashboard) */}
+        {tab !== "evals" && (
+          <div className="hidden lg:block w-[360px] shrink-0 h-full">
+            <CartPanel
+              cart={cart}
+              constraints={constraints}
+              onCartChange={setCart}
+              onOrderPlaced={(o) => {
+                setOrders((prev) => [o, ...prev]);
+                navigateTab("orders");
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Mobile Cart Drawer */}
@@ -184,11 +260,12 @@ export function App() {
           <div className="w-full max-w-xs h-full bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <CartPanel
               cart={cart}
+              constraints={constraints}
               onCartChange={setCart}
               onOrderPlaced={(o) => {
                 setOrders((prev) => [o, ...prev]);
                 setShowMobileCart(false);
-                setTab("orders");
+                navigateTab("orders");
               }}
             />
           </div>

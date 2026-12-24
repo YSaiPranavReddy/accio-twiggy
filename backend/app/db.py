@@ -83,6 +83,18 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
+    from sqlalchemy import inspect, text
+
     from app.models import entities  # noqa: F401
 
-    Base.metadata.create_all(bind=get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(bind=engine)
+
+    # Lightweight additive migration for existing SQLite/Postgres databases
+    insp = inspect(engine)
+    if "chat_sessions" in insp.get_table_names():
+        cols = {c["name"] for c in insp.get_columns("chat_sessions")}
+        if "session_constraints" not in cols:
+            col_type = "JSON" if not engine.dialect.name.startswith("sqlite") else "TEXT"
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE chat_sessions ADD COLUMN session_constraints {col_type}"))

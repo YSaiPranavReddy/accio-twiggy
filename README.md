@@ -116,7 +116,7 @@ backend\.venv\Scripts\pytest.exe backend -v
 
 Covers auth & cross-user isolation, diet/allergen enforcement, monotonic restriction tightening, overnight IST hours, closed restaurants, prompt-injection stripping, dataset traps, high-value > ₹2,000 two-step confirmation, expired/reused confirmation IDs, deterministic order lifecycle, real Streamable HTTP `/mcp/` protocol, and agent safety invariants.
 
-**Latest run:** `26 passed in 14.99s` (includes regression tests for persistent budget caps, cross-city blocking, `ack_token` isolation, zero-redirect `/mcp`, zero-false-positive eval scoring, and self-contained `backend/data/`).
+**Latest run:** `29 passed in 10.65s` (includes regression tests for persistent budget caps, cross-city blocking, `ack_token` isolation, zero-redirect `/mcp`, zero-false-positive eval scoring, self-contained `backend/data/`, explainable recommendations, live constraint tracker & conflict detection, and `/api/evals/*` dashboard API).
 
 ### End-to-End Eval Suite (`evals/run.py`)
 
@@ -147,9 +147,12 @@ Verified model pricing used in cost tracking:
 
 ---
 
-## Features Beyond Mandatory
+## Signature Differentiators & Features Beyond Mandatory
 
-- **G1:** Streaming SSE chat replies with collapsible tool-call trace (args, latency, raw JSON result).
-- **G2:** Preference memory from past orders surfaced in the agent prompt and Orders view.
+- **Explainable Food Recommendations:** Mandatory safety filters run first, followed by a deterministic multi-factor ranking engine (`dish_rating`, `restaurant_rating`, `speed`, `value`, `spice_match`, `past_orders`). Cards appear inline in chat with real backend-computed checkmarks (e.g., *Vegetarian*, *No listed peanut allergen*, *₹51 below budget*, *Arrives within 30 min*, *Spice level 4/5*), *"Why Genie picked this"*, toggleable score breakdown, **[Add to cart]**, and **[Show alternatives]** (`GET /api/recommendations`).
+- **Live Constraint Tracker:** Real-time sidebar panel synced across turns via SSE (`event: constraints` / `GET /api/constraints`). Displays locked guardrails (diet 🔒, allergens 🔒), explicit hard vs soft budget, spice preference, delivery deadline, and quantity — highlights changed fields immediately and triggers a live DB feasibility conflict banner with relaxation suggestions when a combination yields 0 matches.
+- **Public Evaluation Dashboard (`/evals`):** Built-in dashboard (accessible via the **Evals** tab or directly at `/evals`) reading real agent (39 cases) & guardrail (54 cases × 8 injected) results via `GET /api/evals/runs/{mode}`. Displays KPI strip, category breakdown, failure categories, searchable trace table, and clickable per-case trace inspector modal with expected vs actual outcomes and audit notes.
+- **G1:** Genuine token-by-token SSE chat streaming (with real `ttft_ms`) and collapsible tool-call trace (args, latency, raw JSON result).
+- **G2:** Preference memory from past orders surfaced in the agent prompt, recommendation ranking, and Orders view.
 - **G3:** Live order tracking pushed into chat via SSE (`/api/orders/{id}/stream`).
 - **Bonus:** Browser voice ordering (Web Speech API speech-to-text & optional spoken replies) + Hinglish support.

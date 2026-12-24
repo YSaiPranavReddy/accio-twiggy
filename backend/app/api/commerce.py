@@ -12,8 +12,57 @@ from app.db import get_db, get_session_factory
 from app.models import User
 from app.schemas.api import CartItemRequest, PlaceOrderRequest, PreviewOrderRequest
 from app.services import commerce
+from app.services.constraints import build_constraints_snapshot
+from app.services.recommendations import get_explainable_recommendations
 
 router = APIRouter(prefix="/api", tags=["commerce"])
+
+
+@router.get("/recommendations")
+def explainable_recommendations(
+    query: str | None = None,
+    cuisine: str | None = None,
+    veg_only: bool = False,
+    max_price: int | None = Query(default=None, ge=1),
+    min_rating: float | None = Query(default=None, ge=0, le=5),
+    max_eta: int | None = Query(default=None, ge=1),
+    min_spice: int | None = Query(default=None, ge=0, le=5),
+    exclude_allergens: str | None = None,
+    quantity: int = Query(default=1, ge=1, le=50),
+    limit: int = Query(default=4, ge=1, le=8),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    extra = [a.strip() for a in exclude_allergens.split(",") if a.strip()] if exclude_allergens else None
+    return get_explainable_recommendations(
+        db,
+        user,
+        query=query,
+        cuisine=cuisine,
+        veg_only=veg_only,
+        max_price=max_price,
+        min_rating=min_rating,
+        max_eta=max_eta,
+        min_spice=min_spice,
+        exclude_allergens=extra,
+        quantity=quantity,
+        limit=limit,
+    )
+
+
+@router.get("/constraints")
+def get_active_constraints(
+    session_id: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.models import ChatSession
+    from sqlalchemy import select
+
+    session = None
+    if session_id:
+        session = db.scalar(select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == user.id))
+    return build_constraints_snapshot(db, user, session)
 
 
 @router.get("/restaurants")

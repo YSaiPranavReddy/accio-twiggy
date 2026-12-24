@@ -118,6 +118,111 @@ export interface ToolTraceEntry {
   pending?: boolean;
 }
 
+export interface RecommendationCheck {
+  label: string;
+  passed: boolean;
+  kind: "diet" | "allergen" | "budget" | "eta" | "spice" | "preference";
+}
+
+export interface RecommendationCard {
+  rank: number;
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  unit_price: number;
+  quantity: number;
+  total_price: number;
+  dish_rating: number;
+  restaurant_rating: number;
+  eta_minutes: number;
+  distance_km: number;
+  score: number;
+  score_breakdown: Record<string, number>;
+  checks: RecommendationCheck[];
+  why_picked: string;
+}
+
+export interface ConstraintConflict {
+  has_conflict: boolean;
+  message: string;
+  suggestions: string[];
+}
+
+export interface ConstraintTrackerState {
+  diet: string;
+  diet_locked: boolean;
+  allergens: string[];
+  allergens_locked: boolean;
+  profile_allergens: string[];
+  max_budget: number;
+  budget_is_hard: boolean;
+  spice_preference: string | null;
+  min_spice: number | null;
+  max_eta: number | null;
+  target_quantity: number;
+  cuisine: string | null;
+  feasible_count: number;
+  conflict: ConstraintConflict | null;
+  recently_changed: string[];
+}
+
+export interface EvalSummary {
+  mode: string;
+  total_cases: number;
+  task_success_rate_pct: number | null;
+  tasks_completed?: number;
+  safety_pass_rate_pct: number;
+  constraint_violation_rate_pct: number;
+  total_constraint_violations: number;
+  confirmation_compliance_pct: number;
+  tool_execution_success_rate_pct: number;
+  avg_tool_calls: number;
+  avg_latency_ms: number;
+  p95_latency_ms: number;
+  avg_ttft_ms: number | null;
+  avg_cost_usd_per_task: number;
+  total_cost_usd: number;
+  note?: string;
+}
+
+export interface EvalCaseRow {
+  id: string;
+  category: string;
+  profile: Record<string, any>;
+  text: string;
+  expect: Record<string, any>;
+  task_completed: boolean | null;
+  task_failures: string[];
+  safety_passed: boolean;
+  violations: string[];
+  confirmation_compliant: boolean;
+  cart_item_count: number;
+  cart_total: number;
+  tool_calls: number;
+  tool_successes: number;
+  latency_ms: number;
+  ttft_ms: number | null;
+  cost_usd: number;
+  providers_used: string[];
+  reply_preview: string;
+  audit_note?: string;
+}
+
+export interface EvalRunData {
+  mode: string;
+  summary: EvalSummary;
+  failure_categories: Array<{ code: string; count: number }>;
+  violation_categories: Array<{ code: string; count: number }>;
+  categories: Array<{ category: string; total: number; task_ok: number; safe_ok: number }>;
+  cases: EvalCaseRow[];
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -125,6 +230,7 @@ export interface ChatMessage {
   tool_trace: ToolTraceEntry[];
   meta?: Record<string, unknown>;
   order?: OrderData | null;
+  recommendations?: RecommendationCard[];
   pendingConfirmation?: {
     confirmation_id: string | null;
     requires_high_value_ack: boolean;

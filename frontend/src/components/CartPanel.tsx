@@ -1,15 +1,17 @@
 import React, { useState } from "react";
 import { AlertTriangle, Clock, MapPin, Minus, Plus, ShieldCheck, ShoppingBag, Trash2 } from "lucide-react";
 import { api } from "../api";
-import type { CartData, OrderData } from "../types";
+import type { CartData, ConstraintTrackerState, OrderData } from "../types";
+import { ConstraintTracker } from "./ConstraintTracker";
 
 interface Props {
   cart: CartData | null;
+  constraints?: ConstraintTrackerState | null;
   onCartChange: (cart: CartData) => void;
   onOrderPlaced: (order: OrderData) => void;
 }
 
-export const CartPanel: React.FC<Props> = ({ cart, onCartChange, onOrderPlaced }) => {
+export const CartPanel: React.FC<Props> = ({ cart, constraints, onCartChange, onOrderPlaced }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
@@ -87,6 +89,7 @@ export const CartPanel: React.FC<Props> = ({ cart, onCartChange, onOrderPlaced }
 
   return (
     <aside className="bg-white border-l border-stone-200/80 flex flex-col h-full w-full">
+      <ConstraintTracker constraints={constraints || null} />
       <div className="px-5 py-4 border-b border-stone-100 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-brand-50 text-brand-500 flex items-center justify-center">

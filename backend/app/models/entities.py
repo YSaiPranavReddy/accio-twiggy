@@ -197,6 +197,7 @@ class ChatSession(Base):
     pending_ack_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pending_max_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pending_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    session_constraints: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 

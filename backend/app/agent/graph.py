@@ -16,6 +16,12 @@ from app.agent.mcp_client import build_langchain_tools, invoke_mcp_tool_for_user
 from app.config import get_settings
 from app.models import ChatMessage, ChatSession, User
 from app.services import commerce
+from app.services.constraints import (
+    build_constraints_snapshot,
+    extract_constraints_from_message,
+    merge_session_constraints,
+)
+from app.services.recommendations import get_explainable_recommendations
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +234,12 @@ def run_chat_turn(
         session.title = user_message.strip()[:48]
     db.commit()
 
+    # Live Constraint Tracker: extract explicit conversational preference updates immediately
+    msg_constraints = extract_constraints_from_message(user_message)
+    changed_keys = merge_session_constraints(db, user, session, msg_constraints)
+    constraints_snapshot = build_constraints_snapshot(db, user, session, recently_changed=changed_keys)
+    yield {"event": "constraints", "data": constraints_snapshot}
+
     # Check strict confirmation shortcut BEFORE invoking the LLM
     if (session.pending_confirmation_id or session.pending_ack_token) and is_strict_confirmation(user_message):
         yield from _handle_confirmation_turn(db, user, session, user_message)
@@ -283,6 +295,7 @@ def run_chat_turn(
     tool_trace: list[dict[str, Any]] = []
     preview_data: dict[str, Any] | None = None
     last_preview_max_total: int | None = None
+    latest_recommendations: list[dict[str, Any]] = []
     provider_used = candidates[0][0]
     providers_used: list[str] = []
     total_in_tok = 0
@@ -379,6 +392,49 @@ def run_chat_turn(
 
                     if tname in ("add_to_cart", "view_cart") and res_dict.get("ok") and res_dict.get("cart"):
                         yield {"event": "cart", "data": res_dict["cart"]}
+                    if tname == "search_restaurants" and res_dict.get("ok"):
+                        # Feature 2: reflect search tool filters in live Constraint Tracker
+                        tool_updates: dict[str, Any] = {}
+                        if targs.get("max_price") is not None:
+                            tool_updates["max_budget"] = targs["max_price"]
+                        if targs.get("max_eta") is not None:
+                            tool_updates["max_eta"] = targs["max_eta"]
+                        if targs.get("min_spice") is not None:
+                            tool_updates["spice_preference"] = "high" if int(targs["min_spice"]) >= 4 else "medium"
+                            tool_updates["min_spice"] = int(targs["min_spice"])
+                        if targs.get("cuisine"):
+                            tool_updates["cuisine"] = targs["cuisine"]
+                        if tool_updates:
+                            tc_changed = merge_session_constraints(db, user, session, tool_updates)
+                            if tc_changed:
+                                changed_keys = sorted(set(changed_keys) | set(tc_changed))
+                                constraints_snapshot = build_constraints_snapshot(db, user, session, recently_changed=changed_keys)
+                                yield {"event": "constraints", "data": constraints_snapshot}
+
+                        # Feature 1: compute explainable, deterministically ranked recommendation cards
+                        try:
+                            sc_now = dict(session.session_constraints or {})
+                            rec_qty = int(sc_now.get("target_quantity") or 1)
+                            rec_max = targs.get("max_price") or sc_now.get("max_budget")
+                            rec_data = get_explainable_recommendations(
+                                db,
+                                user,
+                                query=targs.get("query"),
+                                cuisine=targs.get("cuisine"),
+                                veg_only=bool(targs.get("veg_only", False)),
+                                max_price=int(rec_max) if rec_max is not None else None,
+                                min_rating=targs.get("min_rating"),
+                                max_eta=targs.get("max_eta") or sc_now.get("max_eta"),
+                                min_spice=targs.get("min_spice") or sc_now.get("min_spice"),
+                                exclude_allergens=targs.get("exclude_allergens"),
+                                quantity=rec_qty,
+                                limit=3,
+                            )
+                            if rec_data["recommendations"]:
+                                latest_recommendations = rec_data["recommendations"]
+                                yield {"event": "recommendations", "data": {"items": latest_recommendations, "total_candidates": rec_data["total_candidates"]}}
+                        except Exception as rec_exc:
+                            logger.warning("Recommendation card computation failed: %s", rec_exc)
                     if tname == "preview_order" and res_dict.get("ok"):
                         # Keep raw privileged tokens in server-side memory ONLY (never in LLM ToolMessage)
                         preview_data = dict(res_dict)
@@ -449,6 +505,7 @@ def run_chat_turn(
                 "output_tokens": total_out_tok,
                 "cost_usd": round(total_cost_usd, 6),
                 "error": had_error,
+                "recommendations": latest_recommendations,
             },
         )
     )
