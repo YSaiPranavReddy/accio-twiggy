@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     max_agent_tool_calls: int = 8
     llm_timeout_seconds: float = 20.0
     weather_cache_ttl_seconds: int = 900  # 15 minutes per city
-    eval_account_max_age_hours: int = 72  # keep demo accounts alive for 3 days
+    eval_account_max_age_hours: int = 0  # 0 = disable automatic deletion on startup (manual CLI script still available)
 
     # In-memory rate limits (per minute)
     rate_limit_enabled: bool = True

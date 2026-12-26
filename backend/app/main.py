@@ -29,13 +29,14 @@ async def lifespan(_app: FastAPI):
     try:
         info = seed_dataset(db)
         logger.info("Dataset ready: %s", info)
-        try:
-            cleaned = cleanup_expired_eval_accounts(db, max_age_hours=settings.eval_account_max_age_hours)
-            if any(cleaned.values()):
-                log_structured("startup_cleanup", **cleaned)
-        except Exception as exc:
-            logger.warning("Startup demo-account cleanup skipped: %s", exc)
-            db.rollback()
+        if settings.eval_account_max_age_hours > 0:
+            try:
+                cleaned = cleanup_expired_eval_accounts(db, max_age_hours=settings.eval_account_max_age_hours)
+                if any(cleaned.values()):
+                    log_structured("startup_cleanup", **cleaned)
+            except Exception as exc:
+                logger.warning("Startup demo-account cleanup skipped: %s", exc)
+                db.rollback()
     finally:
         db.close()
 
