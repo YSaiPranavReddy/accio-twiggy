@@ -27,6 +27,9 @@ def _build_engine(url: str) -> Engine:
     kwargs: dict = {"pool_pre_ping": True}
     if normalized.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
+    elif "pooler." in normalized and normalized.startswith("postgresql+psycopg://"):
+        # Neon pooled endpoints run PgBouncer in transaction mode; disable psycopg3 auto-prepared statements
+        kwargs["connect_args"] = {"prepare_threshold": None}
     engine = create_engine(normalized, **kwargs)
     if normalized.startswith("sqlite"):
         @event.listens_for(engine, "connect")
