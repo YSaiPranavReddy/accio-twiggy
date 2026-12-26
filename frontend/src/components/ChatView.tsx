@@ -122,62 +122,168 @@ const ToolTraceBlock: React.FC<{ trace: ToolTraceEntry[] }> = ({ trace }) => {
   );
 };
 
+const ORDER_STAGE_STEPS = [
+  { key: "PLACED", label: "Placed" },
+  { key: "ACCEPTED", label: "Accepted" },
+  { key: "PREPARING", label: "Preparing" },
+  { key: "OUT_FOR_DELIVERY", label: "Out for deliv." },
+  { key: "DELIVERED", label: "Delivered" },
+] as const;
+
 export const OrderCardInline: React.FC<{ order: OrderData; onCancel?: (id: string) => void }> = ({ order, onCancel }) => {
-  const stages = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+  // Optional evaluation-only fast simulation preview (keeps real DB order & normal timer intact)
+  const [fastSimActive, setFastSimActive] = useState(false);
+  const [fastSimStep, setFastSimStep] = useState(0);
+
+  useEffect(() => {
+    if (!fastSimActive) return;
+    if (fastSimStep >= ORDER_STAGE_STEPS.length - 1) return;
+    const timer = window.setTimeout(() => {
+      setFastSimStep((prev) => Math.min(ORDER_STAGE_STEPS.length - 1, prev + 1));
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [fastSimActive, fastSimStep]);
+
   const isCancelled = order.status === "CANCELLED";
+  const realStageIdx = Math.max(
+    0,
+    ORDER_STAGE_STEPS.findIndex((s) => s.key === order.status),
+  );
+  const activeStageIdx = fastSimActive && !isCancelled ? fastSimStep : realStageIdx;
+  const activeStatus = fastSimActive && !isCancelled ? ORDER_STAGE_STEPS[fastSimStep].key : order.status;
+  // Exact visual alignment: when fast-simming snap cleanly to 0/25/50/75/100; otherwise use backend segment progress
+  const activeProgressPct =
+    fastSimActive && !isCancelled
+      ? Math.round((fastSimStep / (ORDER_STAGE_STEPS.length - 1)) * 100)
+      : Math.min(100, Math.max(0, order.progress_pct));
+  const etaLabel = isCancelled
+    ? "Cancelled"
+    : activeStatus === "DELIVERED"
+      ? "Delivered"
+      : fastSimActive
+        ? `Fast-sim · ETA ~${Math.max(1, Math.round(order.eta_minutes * (1 - activeProgressPct / 100)))} min`
+        : `ETA ~${order.remaining_eta_minutes} min`;
+
+  const toggleFastSim = () => {
+    if (fastSimActive) {
+      setFastSimActive(false);
+      setFastSimStep(0);
+    } else {
+      setFastSimStep(realStageIdx < ORDER_STAGE_STEPS.length - 1 ? realStageIdx : 0);
+      setFastSimActive(true);
+    }
+  };
+
   return (
-    <div className="mt-3 rounded-2xl border border-gold-300/70 bg-[#fdfcf9] p-4 shadow-soft space-y-3">
+    <div className="mt-3 rounded-2xl border border-gold-300/70 bg-[#fdfcf9] p-4 shadow-soft space-y-3.5">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-[9.5px] font-bold text-gold-700 uppercase tracking-[0.18em]">Live Order Status</p>
+          <p className="text-[9.5px] font-bold text-gold-700 uppercase tracking-[0.18em] flex items-center gap-1.5">
+            <span>Live Order Status</span>
+            {fastSimActive && !isCancelled && (
+              <span className="text-[8.5px] font-bold tracking-[0.1em] px-1.5 py-0.5 rounded bg-forest-900 text-gold-200 border border-gold-400/50">
+                EVAL FAST-SIM
+              </span>
+            )}
+          </p>
           <p className="font-serif text-xl font-semibold text-forest-950 leading-tight mt-0.5">{order.restaurant_name}</p>
         </div>
         <span
           className={`text-[10px] font-bold tracking-[0.1em] uppercase px-2.5 py-1 rounded-full ${
             isCancelled
               ? "bg-[#faf0f0] border border-[#e3c3c3] text-[#8c2d2d]"
-              : order.status === "DELIVERED"
+              : activeStatus === "DELIVERED"
                 ? "bg-forest-900 border border-gold-400/60 text-gold-200"
                 : "bg-gold-50 border border-gold-300 text-gold-700"
           }`}
         >
-          {order.status.replace(/_/g, " ")}
+          {activeStatus.replace(/_/g, " ")}
         </span>
       </div>
 
       {!isCancelled && (
-        <div>
-          <div className="h-1.5 bg-silver-200 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-forest-800 transition-all duration-500"
-              style={{ width: `${Math.max(8, order.progress_pct)}%` }}
-            />
+        <div className="pt-1">
+          {/* Aligned milestone bar + dots at exact 0 / 25 / 50 / 75 / 100% */}
+          <div className="relative h-3 flex items-center mx-2">
+            <div className="w-full h-1.5 bg-silver-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-forest-800 transition-all duration-700 ease-out"
+                style={{ width: `${activeProgressPct}%` }}
+              />
+            </div>
+            {ORDER_STAGE_STEPS.map((s, idx) => {
+              const reached = idx <= activeStageIdx;
+              const current = idx === activeStageIdx;
+              return (
+                <span
+                  key={s.key}
+                  style={{ left: `${(idx / (ORDER_STAGE_STEPS.length - 1)) * 100}%` }}
+                  className={`absolute -translate-x-1/2 rounded-full transition-all duration-500 ${
+                    current
+                      ? "w-3.5 h-3.5 bg-gold-500 border-2 border-forest-950 shadow-sm"
+                      : reached
+                        ? "w-2.5 h-2.5 bg-forest-800 border border-[#fdfcf9]"
+                        : "w-2 h-2 bg-silver-300 border border-[#fdfcf9]"
+                  }`}
+                />
+              );
+            })}
           </div>
-          <div className="flex justify-between mt-1.5 text-[9px] font-semibold tracking-wider uppercase text-silver-400">
-            {stages.map((s) => (
-              <span key={s} className={order.status === s ? "text-forest-900 font-bold" : ""}>
-                {s.replace(/_/g, " ").slice(0, 9)}
+          <div className="grid grid-cols-5 mt-2 text-[9px] font-semibold tracking-wider uppercase text-silver-400">
+            {ORDER_STAGE_STEPS.map((s, idx) => (
+              <span
+                key={s.key}
+                className={`${idx === 0 ? "text-left" : idx === ORDER_STAGE_STEPS.length - 1 ? "text-right" : "text-center"} ${
+                  idx === activeStageIdx
+                    ? "text-forest-950 font-bold"
+                    : idx < activeStageIdx
+                      ? "text-forest-700"
+                      : ""
+                }`}
+              >
+                {s.label}
               </span>
             ))}
           </div>
         </div>
       )}
 
-      <div className="flex items-center justify-between text-xs text-silver-600 pt-2 border-t border-silver-100 tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-silver-600 pt-2 border-t border-silver-100 tabular-nums">
         <span className="font-semibold text-forest-900">
-          ₹{order.total} ·{" "}
-          <span className="text-silver-500 font-medium">
-            {isCancelled ? "Cancelled" : `ETA ~${order.remaining_eta_minutes} min`}
-          </span>
+          ₹{order.total} · <span className="text-silver-500 font-medium">{etaLabel}</span>
         </span>
-        {order.can_cancel && onCancel && (
-          <button
-            onClick={() => onCancel(order.order_id)}
-            className="text-[#8c2d2d] hover:underline font-semibold text-[11px]"
-          >
-            Cancel Order
-          </button>
-        )}
+        <div className="flex items-center gap-2.5">
+          {!isCancelled && order.status !== "DELIVERED" && (
+            <button
+              type="button"
+              onClick={toggleFastSim}
+              title="Preview full order lifecycle quickly for evaluation (does not alter DB order)"
+              className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold tracking-wide border transition ${
+                fastSimActive
+                  ? "bg-forest-900 border-gold-400 text-gold-200 hover:bg-forest-800"
+                  : "bg-gold-50 border-gold-300 text-gold-700 hover:bg-gold-100 hover:text-forest-950"
+              }`}
+            >
+              {fastSimActive
+                ? fastSimStep >= ORDER_STAGE_STEPS.length - 1
+                  ? "Reset Sim"
+                  : "Stop Sim"
+                : "Fast Sim"}
+            </button>
+          )}
+          {order.can_cancel && onCancel && (
+            <button
+              type="button"
+              onClick={() => {
+                setFastSimActive(false);
+                onCancel(order.order_id);
+              }}
+              className="text-[#8c2d2d] hover:underline font-semibold text-[11px]"
+            >
+              Cancel Order
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -12,7 +12,7 @@ interface Props {
 
 export const OrdersView: React.FC<Props> = ({ orders, preferences, onRefresh }) => {
   useEffect(() => {
-    const timer = setInterval(onRefresh, 8000);
+    const timer = setInterval(onRefresh, 3000);
     return () => clearInterval(timer);
   }, [onRefresh]);
 

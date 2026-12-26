@@ -131,8 +131,12 @@ def test_order_simulator_lifecycle():
         placed_at=placed,
     )
     assert compute_order_status(order, now=placed + timedelta(seconds=5), time_scale=1.0)["status"] == "PLACED"
+    assert compute_order_status(order, now=placed + timedelta(seconds=30), time_scale=1.0)["progress_pct"] == 25
     assert compute_order_status(order, now=placed + timedelta(seconds=45), time_scale=1.0)["status"] == "ACCEPTED"
+    assert compute_order_status(order, now=placed + timedelta(seconds=90), time_scale=1.0)["progress_pct"] == 50
     assert compute_order_status(order, now=placed + timedelta(seconds=120), time_scale=1.0)["status"] == "PREPARING"
+    assert compute_order_status(order, now=placed + timedelta(seconds=240), time_scale=1.0)["progress_pct"] == 75
     assert compute_order_status(order, now=placed + timedelta(seconds=300), time_scale=1.0)["status"] == "OUT_FOR_DELIVERY"
     assert compute_order_status(order, now=placed + timedelta(seconds=700), time_scale=1.0)["status"] == "DELIVERED"
+    assert compute_order_status(order, now=placed + timedelta(seconds=700), time_scale=1.0)["progress_pct"] == 100
     assert compute_order_status(order, now=placed + timedelta(seconds=120), time_scale=1.0)["can_cancel"] is False

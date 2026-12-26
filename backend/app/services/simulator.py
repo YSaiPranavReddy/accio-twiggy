@@ -40,23 +40,32 @@ def compute_order_status(order: Order, now: datetime | None = None, time_scale: 
     elapsed_scaled = elapsed_real * scale
 
     status = STAGE_THRESHOLDS_SECONDS[0][0]
+    status_idx = 0
     next_stage: str | None = None
     next_stage_in: int | None = None
     for idx, (stage_name, threshold) in enumerate(STAGE_THRESHOLDS_SECONDS):
         if elapsed_scaled >= threshold:
             status = stage_name
+            status_idx = idx
         else:
             next_stage = stage_name
             next_stage_in = int(max(1, round((threshold - elapsed_scaled) / scale)))
             break
 
     max_threshold = STAGE_THRESHOLDS_SECONDS[-1][1]
+    num_segments = max(1, len(STAGE_THRESHOLDS_SECONDS) - 1)
     if status == "DELIVERED":
         remaining_eta = 0
         progress_pct = 100
     else:
+        # Align progress_pct evenly across the 5 visual stepper milestones (0/25/50/75/100%)
+        seg_start = STAGE_THRESHOLDS_SECONDS[status_idx][1]
+        seg_end = STAGE_THRESHOLDS_SECONDS[status_idx + 1][1]
+        seg_frac = min(1.0, max(0.0, (elapsed_scaled - seg_start) / max(1e-6, seg_end - seg_start)))
+        progress_pct = int(round(((status_idx + seg_frac) / num_segments) * 100))
+
+        # Keep remaining ETA tied to true elapsed time fraction
         fraction_done = min(1.0, elapsed_scaled / max_threshold)
-        progress_pct = int(round(fraction_done * 100))
         remaining_eta = max(1, int(round(order.eta_minutes * (1.0 - fraction_done))))
 
     return {
