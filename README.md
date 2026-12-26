@@ -117,7 +117,24 @@ All 8 required tools use typed Pydantic schemas, per-user Bearer authentication,
 backend\.venv\Scripts\pytest.exe backend -v
 ```
 
-Covers auth & cross-user isolation, diet/allergen enforcement, monotonic restriction tightening, overnight IST hours, closed restaurants, prompt-injection stripping, dataset traps, high-value > ₹2,000 two-step confirmation, expired/reused confirmation IDs, deterministic order lifecycle, real Streamable HTTP `/mcp/` protocol, and agent safety invariants.
+Covers auth & cross-user isolation, diet/allergen enforcement, monotonic restriction tightening, overnight IST hours, closed restaurants, prompt-injection stripping, dataset traps, high-value > ₹2,000 two-step confirmation, expired/reused confirmation IDs, deterministic order lifecycle, real Streamable HTTP `/mcp/` protocol, three-tier fallback & circuit breaker, Smart Order Recovery, live execution timeline, MCP Console, and Trust Studio acceptance fixtures.
+
+---
+
+## Twiggy Trust Studio (Inside Console)
+
+Open the **Console** tab (or `/console`) and toggle between **Trust Studio** and **Console**:
+
+- **Sandbox Isolation:** Every mutating simulation runs inside a fresh disposable SQLite copy of the catalog (`override_session_factory` ContextVar) with request-local Chaos fault hooks (`fault_context.py`). Personal carts, profiles, groups, confirmations, orders, and shared provider circuit breakers are never touched.
+- **Additive Migration:** Adds nullable `orders.decision_receipt` and the `trust_studio_receipts` table (24h TTL) automatically on startup via `init_db()`.
+- **Offline Limitations:** Reference calculations, What-If sliders, receipt generation, and deterministic checkout/weather Chaos tests use **0 LLM calls**. Live agent runs and unfailed Gemini/Groq Chaos branches use configured credentials; when keys are absent, the local rule-based fallback handles structured scenarios cleanly.
+
+### 60-Second Judge Walkthrough
+1. Go to **Console → Trust Studio → Builder**, click **Try an example**, then **Run live scenario**.
+2. Compare **Backend Reference** (reconciling exclusion counts) beside the **Actual Agent Result** and **Decision Receipt**.
+3. Switch to **What-If**, drag the budget slider until 0 dishes match, and click **Try** on the smallest verified single-change recovery suggestion.
+4. Switch to **Chaos Mode**, run **Gemini unavailable** (real Groq recovery) and **Both providers unavailable** (real local fallback), and inspect the three independent verdicts.
+5. Click **Download HTML** or **Print / PDF** on the **Decision Receipt** (also available inside **Orders** for every new order).
 
 **Latest run:** `75 passed in 16.18s` (includes concurrent first-login cart creation, 32 parametrized constraint-extraction cases, unified hard budget across chat & manual checkout, delivery address change confirmation invalidation, full 3-turn > ₹2,000 confirmation flow, IST time-of-day suggestions, auth hardening, persistent budget caps, cross-city blocking, `ack_token` isolation, zero-redirect `/mcp`, zero-false-positive eval scoring, explainable recommendations, and `/api/evals/*` dashboard API).
 

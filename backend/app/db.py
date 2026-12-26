@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
@@ -42,6 +44,19 @@ def _build_engine(url: str) -> Engine:
 
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
+_session_factory_override: ContextVar[sessionmaker[Session] | None] = ContextVar(
+    "twiggy_session_factory_override", default=None
+)
+
+
+@contextmanager
+def override_session_factory(factory: sessionmaker[Session]) -> Generator[None, None, None]:
+    """Request-local DB isolation hook used by Trust Studio disposable sandbox runs."""
+    tok = _session_factory_override.set(factory)
+    try:
+        yield
+    finally:
+        _session_factory_override.reset(tok)
 
 
 def get_engine() -> Engine:
@@ -52,6 +67,9 @@ def get_engine() -> Engine:
 
 
 def get_session_factory() -> sessionmaker[Session]:
+    override = _session_factory_override.get()
+    if override is not None:
+        return override
     global _SessionLocal
     if _SessionLocal is None:
         _SessionLocal = sessionmaker(
@@ -101,6 +119,7 @@ def init_db() -> None:
         ("chat_sessions", "session_constraints", col_type),
         ("carts", "source_group_id", "VARCHAR(36)"),
         ("group_order_items", "owner_token_hash", "VARCHAR(64)"),
+        ("orders", "decision_receipt", col_type),
     ]
     for tbl, col, ctype in migrations:
         if tbl in table_names:

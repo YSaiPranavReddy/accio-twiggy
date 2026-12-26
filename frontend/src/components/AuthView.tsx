@@ -62,7 +62,7 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated, sessionNotice }) =>
   };
 
   const openEvals = () => {
-    window.history.pushState({}, "", "/evals");
+    window.history.pushState({}, "", "/lab/trust");
     window.dispatchEvent(new PopStateEvent("popstate"));
   };
 
@@ -88,7 +88,7 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated, sessionNotice }) =>
           className="group inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-300/25 bg-forest-900/50 hover:border-gold-400/60 hover:bg-forest-800/70 backdrop-blur-sm text-[11px] font-medium tracking-wide text-silver-200 hover:text-gold-200 transition"
         >
           <BarChart3 className="w-3.5 h-3.5 text-gold-400" />
-          <span>Evaluation Report</span>
+          <span>Agent Lab</span>
           <ArrowUpRight className="w-3.5 h-3.5 text-silver-400 group-hover:text-gold-300 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
         </button>
       </header>

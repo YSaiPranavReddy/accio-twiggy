@@ -3,9 +3,60 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.agent.fault_context import get_active_fault
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+class _InjectedFaultError(RuntimeError):
+    def __init__(self, msg: str, status_code: int = 503):
+        super().__init__(msg)
+        self.status_code = status_code
+
+
+class _InjectedFaultBound:
+    def __init__(self, provider: str, event: str):
+        self.provider = provider
+        self.event = event
+
+    def stream(self, _messages):
+        if self.event == "slow_provider":
+            raise TimeoutError(f"Injected timeout at {self.provider} boundary (Chaos Mode)")
+        raise _InjectedFaultError(f"Injected 503 unavailable at {self.provider} boundary (Chaos Mode)", status_code=503)
+
+
+class _InjectedFaultModel:
+    def __init__(self, provider: str, event: str):
+        self.provider = provider
+        self.event = event
+
+    def bind_tools(self, _tools):
+        return _InjectedFaultBound(self.provider, self.event)
+
+
+def _wrap_candidates_for_fault(candidates: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+    fault = get_active_fault()
+    if not fault or fault.event == "normal_control":
+        return candidates
+    wrapped: list[tuple[str, Any]] = []
+    for pname, model in candidates:
+        low = pname.lower()
+        if fault.event == "gemini_unavailable" and "gemini" in low:
+            fault.injected_count += 1
+            fault.record_step("llm_primary", pname, "injected", "503 unavailable before network call")
+            wrapped.append((pname, _InjectedFaultModel(pname, "gemini_unavailable")))
+        elif fault.event == "slow_provider" and "gemini" in low:
+            fault.injected_count += 1
+            fault.record_step("llm_primary", pname, "injected", "timeout before network call")
+            wrapped.append((pname, _InjectedFaultModel(pname, "slow_provider")))
+        elif fault.event == "both_providers_unavailable":
+            fault.injected_count += 1
+            fault.record_step("llm_provider", pname, "injected", "503 unavailable before network call")
+            wrapped.append((pname, _InjectedFaultModel(pname, "both_providers_unavailable")))
+        else:
+            wrapped.append((pname, model))
+    return wrapped
 
 
 def build_llm_candidates() -> list[tuple[str, Any]]:
@@ -50,7 +101,16 @@ def build_llm_candidates() -> list[tuple[str, Any]]:
         except Exception as exc:
             logger.warning("Failed to initialize Groq LLM: %s", exc)
 
-    return candidates
+    # For Chaos Mode when no keys are configured, still expose typed injected slots so the
+    # request-local fault hook exercises the real fallback path with zero network traffic.
+    fault = get_active_fault()
+    if fault and fault.event == "both_providers_unavailable" and not candidates:
+        candidates = [
+            (f"gemini:{settings.gemini_model}", None),
+            (f"groq:{settings.groq_model}", None),
+        ]
+
+    return _wrap_candidates_for_fault(candidates)
 
 
 def estimate_cost_usd(provider: str, input_tokens: int, output_tokens: int) -> float:

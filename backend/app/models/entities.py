@@ -168,6 +168,7 @@ class Order(Base):
     delivery_address: Mapped[str] = mapped_column(String(500), nullable=False)
     delivery_city: Mapped[str] = mapped_column(String(64), nullable=False)
     confirmation_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    decision_receipt: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -260,3 +261,20 @@ class GroupOrderItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     group: Mapped[GroupOrder] = relationship(back_populates="items")
+
+
+class TrustStudioReceipt(Base):
+    """Owner-scoped, sanitized sandbox decision receipts (bounded TTL, no secrets/PII)."""
+
+    __tablename__ = "trust_studio_receipts"
+    __table_args__ = (Index("ix_trust_receipts_owner_created", "owner_user_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
+    mode: Mapped[str] = mapped_column(String(32), default="sandbox", nullable=False)
+    catalog_revision: Mapped[str] = mapped_column(String(64), nullable=False)
+    scenario_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    receipt_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

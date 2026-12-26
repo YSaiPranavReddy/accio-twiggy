@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  FlaskConical,
   Lock,
   Play,
   ShieldAlert,
@@ -14,8 +15,10 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
+import { TrustStudioView } from "./TrustStudioView";
 
-export const ConsoleView: React.FC = () => {
+export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+  const [topView, setTopView] = useState<"studio" | "console">(embedded ? "console" : "studio");
   const [section, setSection] = useState<"injections" | "mcp">("injections");
 
   // Prompt Injection Demo state
@@ -88,9 +91,10 @@ export const ConsoleView: React.FC = () => {
   };
 
   return (
-    <div className="p-5 md:p-7 overflow-y-auto h-full scrollbar-thin bg-[#f6f5f0]">
-      <div className="max-w-5xl mx-auto space-y-6 animate-fade-up">
-        {/* Header */}
+    <div className={embedded ? "space-y-5" : "p-5 md:p-7 overflow-y-auto h-full scrollbar-thin bg-[#f6f5f0]"}>
+      <div className={embedded ? "space-y-5" : "max-w-5xl mx-auto space-y-6 animate-fade-up"}>
+        {/* Header (hidden when embedded inside AgentLabView) */}
+        {!embedded && (
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-[10px] font-bold tracking-[0.22em] uppercase text-gold-700">
@@ -105,7 +109,42 @@ export const ConsoleView: React.FC = () => {
             </h2>
           </div>
 
-          <div className="flex bg-silver-100 border border-silver-200 p-1 rounded-full">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Primary two-button toggle: Trust Studio | Console */}
+            <div className="flex bg-white border border-gold-300/80 p-1 rounded-full shadow-soft">
+              {[
+                { id: "studio", label: "Trust Studio", icon: FlaskConical },
+                { id: "console", label: "Console", icon: Terminal },
+              ].map((t) => {
+                const Icon = t.icon;
+                const active = topView === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTopView(t.id as any)}
+                    className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[11px] font-bold tracking-wide transition ${
+                      active
+                        ? "bg-forest-900 border border-gold-400/60 text-gold-200 shadow-soft"
+                        : "text-silver-600 hover:text-forest-900"
+                    }`}
+                  >
+                    <Icon className={`w-3.5 h-3.5 ${active ? "text-gold-300" : "text-silver-400"}`} />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+        )}
+
+        {/* =================== TRUST STUDIO =================== */}
+        {topView === "studio" && <TrustStudioView />}
+
+        {/* =================== CONSOLE SUB-TABS =================== */}
+        {topView === "console" && (
+          <div className="flex bg-silver-100 border border-silver-200 p-1 rounded-full w-fit">
             {[
               { id: "injections", label: "Prompt Injection Demo", icon: ShieldAlert },
               { id: "mcp", label: "MCP Developer Console", icon: Terminal },
@@ -129,10 +168,10 @@ export const ConsoleView: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        )}
 
         {/* =================== PROMPT INJECTION DEMO =================== */}
-        {section === "injections" && (
+        {topView === "console" && section === "injections" && (
           <div className="space-y-5">
             {/* Fixture Picker */}
             <div className="rounded-2xl bg-[#fdfcf9] border border-silver-200 p-4 shadow-soft space-y-3">
@@ -278,7 +317,7 @@ export const ConsoleView: React.FC = () => {
         )}
 
         {/* =================== MCP DEVELOPER CONSOLE =================== */}
-        {section === "mcp" && mcpInfo && (
+        {topView === "console" && section === "mcp" && mcpInfo && (
           <div className="space-y-5">
             {/* Connection Overview Card */}
             <div className="rounded-2xl p-[1px] bg-gradient-to-br from-gold-300/80 via-silver-200 to-gold-200/50 shadow-soft">

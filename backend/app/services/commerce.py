@@ -956,6 +956,20 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
                 line_total=d.price * ci.quantity,
             )
         )
+    db.flush()
+
+    # Attach immutable Decision Receipt atomically with every new ordinary order
+    from app.services.trust_studio import build_receipt_for_placed_order
+
+    order.decision_receipt = build_receipt_for_placed_order(
+        db,
+        order,
+        user_diet=eff_diet,
+        user_allergens=eff_allergens,
+        budget_cap=cart.max_total_cap,
+        user_budget=user.budget,
+        high_value_acked=bool(conf.high_value_acked),
+    )
 
     # If this cart originated from a pending group checkout, atomically mark the group PLACED!
     if cart.source_group_id:

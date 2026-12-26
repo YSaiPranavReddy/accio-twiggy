@@ -383,6 +383,22 @@ def get_order(order_id: str, user: User = Depends(get_current_user), db: Session
     return commerce.track_order(db, user, order_id=order_id)
 
 
+@router.get("/orders/{order_id}/receipt")
+def get_order_receipt(order_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    """Return the immutable decision receipt captured at order placement (or honest 'Not recorded')."""
+    from app.models import Order
+    from sqlalchemy import select
+
+    order = db.scalar(select(Order).where(Order.id == order_id.strip(), Order.user_id == user.id))
+    if not order:
+        from app.services.errors import AppError
+
+        raise AppError("ORDER_NOT_FOUND", "Order not found.", http_status=404)
+    if not order.decision_receipt:
+        return {"order_id": order.id, "recorded": False, "message": "Not recorded", "receipt": None}
+    return {"order_id": order.id, "recorded": True, "receipt": order.decision_receipt}
+
+
 @router.post("/orders/{order_id}/cancel")
 def cancel_order_endpoint(
     order_id: str,

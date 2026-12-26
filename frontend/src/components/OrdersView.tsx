@@ -1,8 +1,9 @@
-import React, { useEffect } from "react";
-import { Heart, Package } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { FileText, Heart, Package, X } from "lucide-react";
 import { api } from "../api";
 import type { OrderData, PreferencesSummary } from "../types";
 import { OrderCardInline } from "./ChatView";
+import { DecisionReceiptCard } from "./DecisionReceiptCard";
 
 interface Props {
   orders: OrderData[];
@@ -11,6 +12,8 @@ interface Props {
 }
 
 export const OrdersView: React.FC<Props> = ({ orders, preferences, onRefresh }) => {
+  const [receiptModal, setReceiptModal] = useState<{ orderId: string; receipt: any | null; message?: string | null } | null>(null);
+
   useEffect(() => {
     const timer = setInterval(onRefresh, 3000);
     return () => clearInterval(timer);
@@ -20,6 +23,19 @@ export const OrdersView: React.FC<Props> = ({ orders, preferences, onRefresh }) 
     try {
       await api.cancelOrder(orderId);
       onRefresh();
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
+  const openReceipt = async (orderId: string) => {
+    try {
+      const res = await api.getOrderReceipt(orderId);
+      setReceiptModal({
+        orderId,
+        receipt: res.recorded ? res.receipt : null,
+        message: res.recorded ? null : "Not recorded",
+      });
     } catch (err: any) {
       alert(err.message);
     }
@@ -72,15 +88,42 @@ export const OrdersView: React.FC<Props> = ({ orders, preferences, onRefresh }) 
             {orders.map((o) => (
               <div key={o.order_id}>
                 <OrderCardInline order={o} onCancel={handleCancel} />
-                <div className="mt-1.5 px-2 text-[11px] text-silver-500 flex flex-wrap gap-x-3 tabular-nums">
-                  <span className="font-mono text-[10px] text-gold-700">ID: {o.order_id}</span>
-                  <span>{o.items.map((i) => `${i.quantity}× ${i.dish_name}`).join(", ")}</span>
+                <div className="mt-1.5 px-2 text-[11px] text-silver-500 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                  <div className="flex flex-wrap gap-x-3">
+                    <span className="font-mono text-[10px] text-gold-700">ID: {o.order_id}</span>
+                    <span>{o.items.map((i) => `${i.quantity}× ${i.dish_name}`).join(", ")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openReceipt(o.order_id)}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-bold text-forest-900 hover:text-gold-700 transition"
+                  >
+                    <FileText className="w-3 h-3 text-gold-600" /> Decision Receipt
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      {receiptModal && (
+        <div
+          className="fixed inset-0 bg-forest-950/55 backdrop-blur-sm flex items-center justify-center p-4 z-50"
+          onClick={() => setReceiptModal(null)}
+        >
+          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto scrollbar-thin relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setReceiptModal(null)}
+              className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-white border border-silver-200 flex items-center justify-center text-silver-600 hover:text-forest-950"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <DecisionReceiptCard receipt={receiptModal.receipt} notRecordedMessage={receiptModal.message} allowExport={false} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

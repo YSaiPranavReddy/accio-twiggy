@@ -290,6 +290,71 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ restaurant_id }),
     }),
+
+  getOrderReceipt: (orderId: string) =>
+    request<{ order_id: string; recorded: boolean; message?: string; receipt: any | null }>(
+      `/api/orders/${encodeURIComponent(orderId)}/receipt`,
+    ),
+
+  getStudioMetadata: () => request<any>("/api/trust-studio/metadata"),
+
+  getStudioExample: () => request<any>("/api/trust-studio/example"),
+
+  randomizeStudioScenario: (seed?: number | null) =>
+    request<any>("/api/trust-studio/randomize", {
+      method: "POST",
+      body: JSON.stringify({ seed: seed ?? null }),
+    }),
+
+  previewStudioPrompt: (scenario: any) =>
+    request<any>("/api/trust-studio/preview-prompt", {
+      method: "POST",
+      body: JSON.stringify(scenario),
+    }),
+
+  checkStudioReference: (scenario: any) =>
+    request<any>("/api/trust-studio/reference", {
+      method: "POST",
+      body: JSON.stringify(scenario),
+    }),
+
+  compareStudioScenarios: (baseline: any, modified: any, signal?: AbortSignal) =>
+    request<any>("/api/trust-studio/compare", {
+      method: "POST",
+      body: JSON.stringify({ baseline, modified }),
+      signal,
+    }),
+
+  runStudioLive: (scenario: any, idempotency_key?: string) =>
+    request<any>("/api/trust-studio/run", {
+      method: "POST",
+      body: JSON.stringify({ scenario, idempotency_key }),
+    }),
+
+  runStudioChaos: (scenario: any, event: string, idempotency_key?: string, signal?: AbortSignal) =>
+    request<any>("/api/trust-studio/chaos", {
+      method: "POST",
+      body: JSON.stringify({ scenario, event, idempotency_key }),
+      signal,
+    }),
+
+  downloadStudioReceiptHtml: async (receiptId: string): Promise<void> => {
+    const token = getStoredToken();
+    const resp = await fetch(`${API_BASE}/api/trust-studio/receipts/${encodeURIComponent(receiptId)}/export`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      handleUnauthorized(resp.status, Boolean(token));
+      throw new Error(`Export failed (${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `twiggy-receipt-${receiptId}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
 };
 
 export interface SSEHandlers {

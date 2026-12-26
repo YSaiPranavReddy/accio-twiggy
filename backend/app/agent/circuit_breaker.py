@@ -70,6 +70,11 @@ def extract_retry_after_seconds(exc: Exception) -> float | None:
 
 def allow_request(provider: str, *, now: float | None = None) -> tuple[bool, str | None]:
     """Return (allowed, skip_reason). Allows one HALF_OPEN probe once cooldown expires."""
+    from app.agent.fault_context import is_chaos_active
+
+    if is_chaos_active():
+        # Never let request-local Chaos simulations read or trip shared circuit breakers
+        return True, None
     current = now if now is not None else time.monotonic()
     with _lock:
         st = _states.get(provider)
@@ -85,6 +90,10 @@ def allow_request(provider: str, *, now: float | None = None) -> tuple[bool, str
 
 
 def record_success(provider: str) -> None:
+    from app.agent.fault_context import is_chaos_active
+
+    if is_chaos_active():
+        return
     with _lock:
         st = _states.get(provider)
         if st is None:
@@ -103,8 +112,13 @@ def record_failure(
     jitter_fn: Any = None,
 ) -> dict[str, Any]:
     """Record a provider failure and open the circuit with exponential backoff + jitter."""
+    from app.agent.fault_context import is_chaos_active
+
     current = now if now is not None else time.monotonic()
     reason = classify_provider_error(exc)
+    if is_chaos_active():
+        # Exclude injected Chaos faults from shared provider health metrics
+        return {"reason": reason, "status": "ISOLATED", "cooldown_seconds": 0.0}
     retry_after = extract_retry_after_seconds(exc)
     jitter = float(jitter_fn()) if jitter_fn else random.uniform(0.85, 1.15)
 
