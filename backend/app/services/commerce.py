@@ -39,6 +39,24 @@ def _query_user_cart(db: Session, user_id: str) -> Cart | None:
     )
 
 
+def _unlink_pending_group(db: Session, user: User, cart: Cart) -> None:
+    """Atomically detach a pending group checkout, reopen the group, and revoke unused confirmations."""
+    if not cart.source_group_id:
+        return
+    from app.models import GroupOrder
+
+    now = datetime.now(timezone.utc)
+    group = db.get(GroupOrder, cart.source_group_id)
+    if group and group.status == "CHECKOUT_PENDING":
+        group.status = "OPEN"
+    cart.source_group_id = None
+    db.execute(
+        update(Confirmation)
+        .where(Confirmation.user_id == user.id, Confirmation.used_at.is_(None))
+        .values(used_at=now)
+    )
+
+
 def get_or_create_cart(db: Session, user: User) -> Cart:
     """Concurrency-safe cart lookup/creation (handles simultaneous first-login requests)."""
     cart = _query_user_cart(db, user.id)
@@ -326,11 +344,71 @@ def search_restaurants(
     capped = results[: max(1, min(limit, 30))]
 
     note = None
+    alternatives: list[dict] = []
     if not capped:
+        # Offer up to 3 strictly safe alternatives in the user's city (relaxing optional filters)
+        # with explicit metadata showing which constraints were violated so the user approves first.
+        city_open = db.scalars(
+            select(Restaurant)
+            .options(joinedload(Restaurant.dishes))
+            .where(Restaurant.city == user.city)
+        ).unique().all()
+        alt_pool: list[dict] = []
+        cuisine_lower = cuisine.strip().lower() if cuisine and cuisine.strip() else None
+        for r in city_open:
+            open_now, _ = check_restaurant_open(r)
+            if not open_now:
+                continue
+            rest_match = bool(q_lower and (q_lower in r.name.lower() or q_lower in r.cuisine.lower()))
+            for d in r.dishes:
+                safe, _ = is_dish_safe(d, eff_diet, eff_allergens)
+                if not safe:
+                    continue
+                eta = compute_eta_minutes(d.prep_minutes, user.lat, user.lng, r.lat, r.lng)
+                violated: list[str] = []
+                if max_price is not None and d.price > max_price:
+                    violated.append("MAX_PRICE")
+                if max_eta is not None and eta > max_eta:
+                    violated.append("MAX_ETA")
+                if min_spice is not None and d.spice_level < min_spice:
+                    violated.append("MIN_SPICE")
+                if cuisine_lower and cuisine_lower not in r.cuisine.lower():
+                    violated.append("CUISINE")
+                if q_lower and not rest_match:
+                    dname = d.name.lower()
+                    if not (q_lower in dname or all(tok in dname for tok in q_tokens)):
+                        violated.append("QUERY")
+                if min_rating is not None and r.rating < min_rating:
+                    violated.append("MIN_RATING")
+                alt_pool.append(
+                    {
+                        "restaurant_id": r.id,
+                        "restaurant_name": r.name,
+                        "cuisine": r.cuisine,
+                        "dish_id": d.id,
+                        "dish_name": d.name,
+                        "price": d.price,
+                        "rating": round(d.rating, 1),
+                        "eta_minutes": eta,
+                        "spice_level": d.spice_level,
+                        "diet_safe": True,
+                        "allergen_safe": True,
+                        "matches_request": False,
+                        "requires_user_approval": True,
+                        "violated_constraints": violated,
+                    }
+                )
+        alt_pool.sort(key=lambda x: (len(x["violated_constraints"]), -x["rating"], x["price"], x["eta_minutes"]))
+        alternatives = alt_pool[:3]
         note = (
             f"No matching open restaurants found in {user.city} for your filters "
             f"(diet={eff_diet}, excluded_allergens={eff_allergens})."
         )
+        if alternatives:
+            note += (
+                " Closest diet/allergen-safe alternatives are included in 'alternatives'; "
+                "each lists 'violated_constraints' and requires explicit user approval before relaxing any budget/ETA/filter."
+            )
 
     return {
         "city": user.city,
@@ -339,6 +417,7 @@ def search_restaurants(
         "total_matches": len(results),
         "closed_restaurants_filtered": closed_skipped,
         "restaurants": capped,
+        "alternatives": alternatives,
         "note": note,
     }
 
@@ -449,6 +528,7 @@ def add_to_cart(
     if quantity == 0:
         existing = next((ci for ci in cart.items if ci.dish_id == dish.id), None)
         if existing:
+            _unlink_pending_group(db, user, cart)
             db.delete(existing)
             db.flush()
             remaining = [ci for ci in cart.items if ci.dish_id != dish.id]
@@ -492,6 +572,9 @@ def add_to_cart(
             http_status=400,
         )
 
+    # Any manual cart edit detaches a pending group checkout and revokes stale confirmations
+    _unlink_pending_group(db, user, cart)
+
     existing = next((ci for ci in cart.items if ci.dish_id == dish.id), None)
     if existing:
         existing.quantity = quantity
@@ -505,6 +588,7 @@ def add_to_cart(
 
 def clear_cart(db: Session, user: User) -> dict:
     cart = get_or_create_cart(db, user)
+    _unlink_pending_group(db, user, cart)
     for ci in list(cart.items):
         db.delete(ci)
     cart.restaurant_id = None
@@ -612,6 +696,16 @@ def preview_order(
                         ack_valid = True
 
         if not ack_valid:
+            # Invalidate any prior unused ack tokens for this user so only one active ack exists
+            db.execute(
+                update(Confirmation)
+                .where(
+                    Confirmation.user_id == user.id,
+                    Confirmation.kind == "ack",
+                    Confirmation.used_at.is_(None),
+                )
+                .values(used_at=now)
+            )
             new_ack_id = f"ack_{secrets.token_urlsafe(18)}"
             expires_at = now + timedelta(seconds=settings.ack_token_ttl_seconds)
             db.add(
@@ -641,6 +735,17 @@ def preview_order(
                 ),
             }
 
+    # Invalidate any prior unused confirm tokens for this user so two different
+    # confirmation IDs for the same cart can never both be redeemed.
+    db.execute(
+        update(Confirmation)
+        .where(
+            Confirmation.user_id == user.id,
+            Confirmation.kind == "confirm",
+            Confirmation.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
     confirm_id = f"cfm_{secrets.token_urlsafe(18)}"
     expires_at = now + timedelta(seconds=settings.confirmation_ttl_seconds)
     db.add(
@@ -715,8 +820,20 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
             http_status=400,
         )
 
-    cart = get_or_create_cart(db, user)
-    if not cart.items or not cart.restaurant:
+    # Lock the user's cart row on Postgres (no-op on SQLite, which serializes writers)
+    # so concurrent place_order requests cannot double-order even with distinct confirmation IDs.
+    dialect = db.bind.dialect.name if db.bind is not None else "sqlite"
+    cart_stmt = (
+        select(Cart)
+        .options(joinedload(Cart.items).joinedload(CartItem.dish), joinedload(Cart.restaurant))
+        .execution_options(populate_existing=True)
+        .where(Cart.user_id == user.id)
+    )
+    if dialect != "sqlite":
+        # Lock ONLY the carts row — PostgreSQL rejects bare FOR UPDATE on nullable outer joins
+        cart_stmt = cart_stmt.with_for_update(of=Cart)
+    cart = db.scalar(cart_stmt)
+    if cart is None or not cart.items or not cart.restaurant:
         raise AppError(
             code="EMPTY_CART",
             message="Your cart is empty.",
@@ -771,7 +888,7 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
             http_status=400,
         )
 
-    # Atomic single-use consumption
+    # Atomic single-use consumption + revoke any other unused confirmations for this user
     res = db.execute(
         update(Confirmation)
         .where(
@@ -790,6 +907,11 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
             suggestion="Call preview_order again to create a new confirmation ID.",
             http_status=409,
         )
+    db.execute(
+        update(Confirmation)
+        .where(Confirmation.user_id == user.id, Confirmation.used_at.is_(None))
+        .values(used_at=now)
+    )
 
     eta = max(
         compute_eta_minutes(ci.dish.prep_minutes, user.lat, user.lng, restaurant.lat, restaurant.lng)
@@ -808,7 +930,16 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
         placed_at=now,
     )
     db.add(order)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise AppError(
+            code="DUPLICATE_ORDER",
+            message="An order has already been placed with this confirmation ID.",
+            suggestion="Check your order history before retrying.",
+            http_status=409,
+        )
 
     for ci in cart.items:
         d = ci.dish
@@ -826,12 +957,12 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
             )
         )
 
-    # If this cart originated from a group order, atomically mark the group PLACED!
+    # If this cart originated from a pending group checkout, atomically mark the group PLACED!
     if cart.source_group_id:
         from app.models import GroupOrder
 
         group = db.get(GroupOrder, cart.source_group_id)
-        if group:
+        if group and group.status == "CHECKOUT_PENDING":
             group.status = "PLACED"
             group.placed_order_id = order.id
 
@@ -841,7 +972,16 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
     cart.restaurant_id = None
     cart.max_total_cap = None
     cart.source_group_id = None
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise AppError(
+            code="DUPLICATE_ORDER",
+            message="This order was already submitted.",
+            suggestion="Check your order history before retrying.",
+            http_status=409,
+        )
 
     return serialize_order(db, order)
 

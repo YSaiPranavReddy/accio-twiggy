@@ -144,37 +144,44 @@ def weather_suggestions(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Bonus: Live weather-aware food suggestions via keyless Open-Meteo API with graceful offline fallback."""
+    """Bonus: Live weather-aware food suggestions via keyless Open-Meteo API with 15-min cache & offline fallback."""
     from datetime import datetime, timezone
     from zoneinfo import ZoneInfo
     import httpx
 
-    weather_info: dict | None = None
-    try:
-        resp = httpx.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": user.lat,
-                "longitude": user.lng,
-                "current": "temperature_2m,precipitation,weather_code",
-            },
-            timeout=3.5,
-        )
-        if resp.status_code == 200:
-            cur = resp.json().get("current") or {}
-            temp = cur.get("temperature_2m")
-            precip = float(cur.get("precipitation") or 0.0)
-            code = int(cur.get("weather_code") or 0)
-            if temp is not None:
-                is_rainy = precip > 0.1 or code in {51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99}
-                weather_info = {
-                    "temperature_c": round(float(temp), 1),
-                    "precipitation_mm": precip,
-                    "weather_code": code,
-                    "is_rainy": is_rainy,
-                }
-    except Exception:
-        weather_info = None
+    from app.services.weather_cache import get_cached_weather, set_cached_weather
+
+    cached_weather = get_cached_weather(user.city)
+    weather_info: dict | None = cached_weather
+    cache_hit = cached_weather is not None
+
+    if weather_info is None:
+        try:
+            resp = httpx.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": user.lat,
+                    "longitude": user.lng,
+                    "current": "temperature_2m,precipitation,weather_code",
+                },
+                timeout=3.5,
+            )
+            if resp.status_code == 200:
+                cur = resp.json().get("current") or {}
+                temp = cur.get("temperature_2m")
+                precip = float(cur.get("precipitation") or 0.0)
+                code = int(cur.get("weather_code") or 0)
+                if temp is not None:
+                    is_rainy = precip > 0.1 or code in {51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99}
+                    weather_info = {
+                        "temperature_c": round(float(temp), 1),
+                        "precipitation_mm": precip,
+                        "weather_code": code,
+                        "is_rainy": is_rainy,
+                    }
+                    set_cached_weather(user.city, weather_info)
+        except Exception:
+            weather_info = None
 
     if weather_info:
         t = weather_info["temperature_c"]
@@ -224,6 +231,7 @@ def weather_suggestions(
 
         return {
             "source": "open-meteo",
+            "cached": cache_hit,
             "mood": mood,
             "weather": weather_info,
             "label": label,
@@ -236,6 +244,7 @@ def weather_suggestions(
     fallback = time_of_day_suggestions(hour_ist=ist_hour, user=user, db=db)
     return {
         "source": "time_of_day_fallback",
+        "cached": False,
         "mood": fallback["slot"],
         "weather": None,
         "label": f"🕒 {fallback['label']}",

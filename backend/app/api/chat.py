@@ -9,10 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.agent.graph import run_chat_turn
 from app.api.deps import get_current_user
+from app.config import get_settings
 from app.db import get_db, get_session_factory
 from app.models import ChatMessage, ChatSession, User
 from app.schemas.api import ChatConfirmRequest, ChatRequest
 from app.services.errors import AppError
+from app.services.rate_limit import check_rate_limit
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -89,6 +91,7 @@ def get_session(session_id: str, user: User = Depends(get_current_user), db: Ses
 @router.post("")
 def chat_stream(payload: ChatRequest, user: User = Depends(get_current_user)):
     """Stream Genie agent replies, tool calls, cart updates, and confirmation prompts via SSE."""
+    check_rate_limit("chat", user.id, get_settings().rate_limit_chat_per_min)
     db_init = get_session_factory()()
     try:
         session = _get_or_create_session(db_init, user, payload.session_id)
@@ -122,6 +125,7 @@ def chat_stream(payload: ChatRequest, user: User = Depends(get_current_user)):
 @router.post("/confirm")
 def chat_confirm(payload: ChatConfirmRequest, user: User = Depends(get_current_user)):
     """Confirm or cancel a pending order preview directly from the UI Confirm button."""
+    check_rate_limit("chat", user.id, get_settings().rate_limit_chat_per_min)
     db_init = get_session_factory()()
     try:
         session = db_init.scalar(

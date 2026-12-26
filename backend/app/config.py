@@ -35,6 +35,17 @@ class Settings(BaseSettings):
     enforce_open_hours: bool = False
     order_time_scale: float = 1.0
     max_agent_tool_calls: int = 8
+    llm_timeout_seconds: float = 20.0
+    weather_cache_ttl_seconds: int = 900  # 15 minutes per city
+    eval_account_max_age_hours: int = 72  # keep demo accounts alive for 3 days
+
+    # In-memory rate limits (per minute)
+    rate_limit_enabled: bool = True
+    rate_limit_login_per_min: int = 10
+    rate_limit_signup_per_min: int = 10
+    rate_limit_eval_token_per_min: int = 60  # permissive for shared-IP automated evals
+    rate_limit_chat_per_min: int = 20
+    rate_limit_group_per_min: int = 10
 
     # LLM providers
     gemini_api_key: str = ""

@@ -23,6 +23,7 @@ def build_llm_candidates() -> list[tuple[str, Any]]:
                     ChatGoogleGenerativeAI(
                         model=settings.gemini_model,
                         google_api_key=settings.gemini_api_key,
+                        timeout=settings.llm_timeout_seconds,
                         max_retries=1,
                     ),
                 )
@@ -41,6 +42,7 @@ def build_llm_candidates() -> list[tuple[str, Any]]:
                         model=settings.groq_model,
                         api_key=settings.groq_api_key,
                         temperature=0.1,
+                        request_timeout=settings.llm_timeout_seconds,
                         max_retries=1,
                     ),
                 )

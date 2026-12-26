@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -65,6 +66,7 @@ class ApiToken(Base):
 
 class Restaurant(Base):
     __tablename__ = "restaurants"
+    __table_args__ = (Index("ix_restaurants_city_open", "city", "is_open"),)
 
     id: Mapped[str] = mapped_column(String(16), primary_key=True)
     name: Mapped[str] = mapped_column(String(200), index=True, nullable=False)
@@ -84,6 +86,7 @@ class Restaurant(Base):
 
 class Dish(Base):
     __tablename__ = "dishes"
+    __table_args__ = (Index("ix_dishes_restaurant_price", "restaurant_id", "price"),)
 
     id: Mapped[str] = mapped_column(String(16), primary_key=True)
     restaurant_id: Mapped[str] = mapped_column(
@@ -154,6 +157,7 @@ class Confirmation(Base):
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (Index("ix_orders_user_placed", "user_id", "placed_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
@@ -207,6 +211,7 @@ class ChatSession(Base):
 
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_session_created", "session_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     session_id: Mapped[str] = mapped_column(

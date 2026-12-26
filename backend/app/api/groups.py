@@ -12,11 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_user
+from app.config import get_settings
 from app.db import get_db
 from app.models import CartItem, Dish, GroupOrder, GroupOrderItem, Restaurant, User
 from app.services import commerce
 from app.services.errors import AppError
 from app.services.guardrails import assert_restaurant_open, is_dish_safe
+from app.services.rate_limit import check_rate_limit
 from app.services.security import hash_token
 from app.services.users import resolve_user_from_token
 
@@ -148,6 +150,7 @@ def create_group_order(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    check_rate_limit("group_create", user.id, get_settings().rate_limit_group_per_min)
     rid = payload.restaurant_id.strip().upper()
     restaurant = db.get(Restaurant, rid)
     if not restaurant:

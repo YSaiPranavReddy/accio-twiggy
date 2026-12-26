@@ -47,6 +47,7 @@ class SearchRestaurantsOutput(BaseModel):
     total_matches: int = 0
     closed_restaurants_filtered: int = 0
     restaurants: list[RestaurantSearchItem] = Field(default_factory=list)
+    alternatives: list[dict] = Field(default_factory=list)
     note: str | None = None
 
 

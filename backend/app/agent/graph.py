@@ -21,9 +21,35 @@ from app.services.constraints import (
     extract_constraints_from_message,
     merge_session_constraints,
 )
+from app.services.observability import log_structured
 from app.services.recommendations import get_explainable_recommendations
 
 logger = logging.getLogger(__name__)
+
+_READ_ONLY_TOOLS = frozenset({"search_restaurants", "get_menu", "view_cart", "track_order"})
+_GUARDRAIL_ERROR_CODES = frozenset(
+    {
+        "ALLERGEN_CONFLICT",
+        "DIET_VIOLATION",
+        "BUDGET_EXCEEDED",
+        "CITY_MISMATCH",
+        "RESTAURANT_CLOSED",
+        "HIGH_VALUE_ACK_REQUIRED",
+        "UNKNOWN_ALLERGEN",
+    }
+)
+
+
+def _compact_tool_result_for_llm(tool_name: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Trim oversized read-only dish lists sent to the LLM to reduce latency & token cost."""
+    if not result.get("ok"):
+        return result
+    if tool_name == "get_menu" and isinstance(result.get("dishes"), list) and len(result["dishes"]) > 20:
+        trimmed = dict(result)
+        trimmed["dishes"] = result["dishes"][:20]
+        trimmed["truncated_for_brevity"] = len(result["dishes"]) - 20
+        return trimmed
+    return result
 
 # Strict confirmation matchers (ARCHITECTURE.md section 7)
 CONFIRM_PATTERN = re.compile(
@@ -63,7 +89,9 @@ def _build_system_prompt(user: User, cart_data: dict, prefs: dict) -> str:
         "4. If the request is ambiguous (e.g. 'something nice', or 'make it two' when the cart is empty), "
         "ask EXACTLY ONE brief, friendly clarifying question before adding items.\n"
         "5. If the user asks for something unavailable (e.g. a restaurant that doesn't exist like 'Spice House 7', "
-        "or 'paneer biryani' in Pune), say so honestly and offer the closest real alternatives in their city.\n"
+        "or 'paneer biryani' in Pune), say so honestly and offer the closest real alternatives in their city. "
+        "When search_restaurants returns 'alternatives' with 'violated_constraints', explicitly state which "
+        "constraints are relaxed (price/ETA/cuisine/spice) and ask for the user's approval — NEVER silently relax an explicit budget.\n"
         "6. When the user specifies a price limit like 'under 300', pass max_price to search_restaurants AND max_total to preview_order.\n"
         "7. 'Spicy' means min_spice=4. Allergen terms like peanuts/milk/prawns map to peanut/dairy/shellfish. "
         "If an unknown allergen is mentioned, ask the user to clarify.\n"
@@ -270,6 +298,8 @@ def run_chat_turn(
 
     t_start = time.perf_counter()
     ttft_ms: int | None = None
+    yield {"event": "status", "data": {"stage": "thinking", "message": "Understanding your request..."}}
+
     cart_data = commerce.view_cart(db, user)
     prefs = commerce.get_preference_summary(db, user)
     system_prompt = _build_system_prompt(user, cart_data, prefs)
@@ -278,7 +308,7 @@ def run_chat_turn(
         select(ChatMessage)
         .where(ChatMessage.session_id == session.id)
         .order_by(ChatMessage.created_at.desc())
-        .limit(16)
+        .limit(12)
     ).all()
     recent_msgs.reverse()
 
@@ -296,13 +326,17 @@ def run_chat_turn(
     preview_data: dict[str, Any] | None = None
     last_preview_max_total: int | None = None
     latest_recommendations: list[dict[str, Any]] = []
-    provider_used = candidates[0][0]
+    primary_provider = candidates[0][0]
+    provider_used = primary_provider
     providers_used: list[str] = []
     total_in_tok = 0
     total_out_tok = 0
     total_cost_usd = 0.0
     final_reply_parts: list[str] = []
     had_error = False
+    guardrail_triggered = False
+    read_only_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    cache_hits = 0
     tool_calls_used = 0
 
     try:
@@ -374,6 +408,17 @@ def run_chat_turn(
                     }
                     sanitized_res = res_dict
                 else:
+                    cache_key = (tname, json.dumps(targs, sort_keys=True, default=str))
+                    if tname in _READ_ONLY_TOOLS and cache_key in read_only_cache:
+                        cache_hits += 1
+                        cached_res = dict(read_only_cache[cache_key])
+                        cached_res["cache_note"] = "Duplicate read-only call returned from turn cache; proceed to answer or next action."
+                        sanitized_res = cached_res
+                        tool_trace.append({"name": tname, "args": targs, "result": cached_res, "latency_ms": 0, "cached": True})
+                        yield {"event": "tool_result", "data": {"name": tname, "result": cached_res, "latency_ms": 0, "cached": True}}
+                        messages.append(ToolMessage(content=json.dumps(sanitized_res), tool_call_id=tid, name=tname))
+                        continue
+
                     tool_calls_used += 1
                     yield {"event": "tool_call", "data": {"name": tname, "args": targs}}
                     t0 = time.perf_counter()
@@ -385,7 +430,17 @@ def run_chat_turn(
                         allow_trusted_ack=False,
                     )
                     ms = int((time.perf_counter() - t0) * 1000)
-                    sanitized_res = sanitize_result_for_llm(tname, res_dict)
+                    sanitized_res = _compact_tool_result_for_llm(tname, sanitize_result_for_llm(tname, res_dict))
+
+                    err_code = (res_dict.get("error") or {}).get("code")
+                    if err_code in _GUARDRAIL_ERROR_CODES or res_dict.get("requires_high_value_ack"):
+                        guardrail_triggered = True
+
+                    # Invalidate read-only cache whenever cart state may have changed
+                    if tname in ("add_to_cart", "cancel_order"):
+                        read_only_cache.clear()
+                    elif tname in _READ_ONLY_TOOLS and res_dict.get("ok"):
+                        read_only_cache[cache_key] = sanitized_res
 
                     tool_trace.append({"name": tname, "args": targs, "result": sanitized_res, "latency_ms": ms})
                     yield {"event": "tool_result", "data": {"name": tname, "result": sanitized_res, "latency_ms": ms}}
@@ -488,6 +543,20 @@ def run_chat_turn(
         yield {"event": "token", "data": {"text": final_reply}}
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
+    fallback_used = any(p != primary_provider for p in providers_used)
+    log_structured(
+        "agent_turn",
+        provider=provider_used,
+        providers_used=providers_used,
+        tool_calls=len(tool_trace),
+        cache_hits=cache_hits,
+        latency_ms=latency_ms,
+        ttft_ms=ttft_ms,
+        fallback_used=fallback_used,
+        guardrail_triggered=guardrail_triggered,
+        cost_usd=round(total_cost_usd, 6),
+        status="error" if had_error else "success",
+    )
 
     db.add(
         ChatMessage(
@@ -498,7 +567,10 @@ def run_chat_turn(
             meta={
                 "provider": provider_used,
                 "providers_used": providers_used,
+                "fallback_used": fallback_used,
+                "guardrail_triggered": guardrail_triggered,
                 "tool_calls": len(tool_trace),
+                "cache_hits": cache_hits,
                 "latency_ms": latency_ms,
                 "ttft_ms": ttft_ms,
                 "input_tokens": total_in_tok,
@@ -517,7 +589,10 @@ def run_chat_turn(
             "session_id": session.id,
             "provider": provider_used,
             "providers_used": providers_used,
+            "fallback_used": fallback_used,
+            "guardrail_triggered": guardrail_triggered,
             "tool_calls": len(tool_trace),
+            "cache_hits": cache_hits,
             "latency_ms": latency_ms,
             "ttft_ms": ttft_ms,
             "input_tokens": total_in_tok,

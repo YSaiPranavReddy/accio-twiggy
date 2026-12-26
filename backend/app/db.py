@@ -108,3 +108,14 @@ def init_db() -> None:
             if col not in cols:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col} {ctype}"))
+
+    # Ensure composite performance indexes exist on pre-existing SQLite/Postgres databases
+    index_ddls = [
+        "CREATE INDEX IF NOT EXISTS ix_restaurants_city_open ON restaurants (city, is_open)",
+        "CREATE INDEX IF NOT EXISTS ix_dishes_restaurant_price ON dishes (restaurant_id, price)",
+        "CREATE INDEX IF NOT EXISTS ix_orders_user_placed ON orders (user_id, placed_at)",
+        "CREATE INDEX IF NOT EXISTS ix_chat_messages_session_created ON chat_messages (session_id, created_at)",
+    ]
+    with engine.begin() as conn:
+        for ddl in index_ddls:
+            conn.execute(text(ddl))

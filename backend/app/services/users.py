@@ -203,3 +203,45 @@ def revoke_token(db: Session, raw_token: str) -> bool:
     tok.revoked_at = datetime.now(timezone.utc)
     db.commit()
     return True
+
+
+def cleanup_expired_eval_accounts(
+    db: Session,
+    *,
+    max_age_hours: int = 72,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """Remove old ephemeral eval/demo accounts plus expired tokens and confirmations."""
+    from datetime import timedelta
+
+    from sqlalchemy import delete, func, or_
+
+    from app.models import Confirmation
+
+    now = datetime.now(timezone.utc)
+    user_cutoff = now - timedelta(hours=max(1, int(max_age_hours)))
+    tok_cutoff = now - timedelta(days=1)
+
+    eval_users_q = select(func.count()).select_from(User).where(User.is_eval.is_(True), User.created_at < user_cutoff)
+    stale_tokens_q = (
+        select(func.count())
+        .select_from(ApiToken)
+        .where(or_(ApiToken.expires_at < now, ApiToken.revoked_at < tok_cutoff))
+    )
+    expired_conf_q = select(func.count()).select_from(Confirmation).where(Confirmation.expires_at < tok_cutoff)
+
+    counts = {
+        "eval_users": int(db.scalar(eval_users_q) or 0),
+        "stale_tokens": int(db.scalar(stale_tokens_q) or 0),
+        "expired_confirmations": int(db.scalar(expired_conf_q) or 0),
+    }
+    if dry_run:
+        return counts
+
+    db.execute(delete(ApiToken).where(or_(ApiToken.expires_at < now, ApiToken.revoked_at < tok_cutoff)))
+    db.execute(delete(Confirmation).where(Confirmation.expires_at < tok_cutoff))
+    old_evals = db.scalars(select(User).where(User.is_eval.is_(True), User.created_at < user_cutoff)).all()
+    for u in old_evals:
+        db.delete(u)
+    db.commit()
+    return counts

@@ -10,7 +10,18 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.db import configure_engine, get_session_factory, init_db
 from app.main import create_app
+from app.services.rate_limit import reset_rate_limits
 from app.services.seed import seed_dataset
+from app.services.weather_cache import clear_weather_cache
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_memory_state():
+    reset_rate_limits()
+    clear_weather_cache()
+    yield
+    reset_rate_limits()
+    clear_weather_cache()
 
 
 @pytest.fixture(scope="session")
