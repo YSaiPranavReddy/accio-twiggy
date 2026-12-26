@@ -312,6 +312,24 @@ def get_cart(user: User = Depends(get_current_user), db: Session = Depends(get_d
     return commerce.view_cart(db, user)
 
 
+@router.get("/cart/recovery")
+def get_cart_recovery(
+    session_id: str | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Smart Order Recovery: actionable, user-authorized fixes for budget/ETA/allergen issues."""
+    from sqlalchemy import select
+
+    from app.models import ChatSession
+    from app.services.recovery import build_cart_recovery
+
+    session = None
+    if session_id:
+        session = db.scalar(select(ChatSession).where(ChatSession.id == session_id, ChatSession.user_id == user.id))
+    return build_cart_recovery(db, user, session)
+
+
 @router.post("/cart/items")
 def update_cart_item(
     payload: CartItemRequest,

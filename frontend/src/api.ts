@@ -1,5 +1,6 @@
 import type {
   CartData,
+  CartRecoveryData,
   ConstraintTrackerState,
   Dish,
   EvalRunData,
@@ -149,6 +150,11 @@ export const api = {
 
   getCart: () => request<CartData>("/api/cart"),
 
+  getCartRecovery: (sessionId?: string | null) =>
+    request<CartRecoveryData>(
+      `/api/cart/recovery${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
+
   setCartItem: (dish_id: string, quantity: number) =>
     request<CartData>("/api/cart/items", { method: "POST", body: JSON.stringify({ dish_id, quantity }) }),
 
@@ -272,6 +278,18 @@ export const api = {
 
   prepareGroupCheckout: (code: string) =>
     request<any>(`/api/groups/${encodeURIComponent(code)}/prepare-checkout`, { method: "POST" }),
+
+  getMcpInfo: () => request<any>("/api/mcp/info"),
+
+  testMcpConnection: () => request<any>("/api/mcp/test-connection", { method: "POST" }),
+
+  listInjectionFixtures: () => request<{ count: number; fixtures: any[] }>("/api/security/injections"),
+
+  runInjectionTest: (restaurant_id: string) =>
+    request<any>("/api/security/injections/test", {
+      method: "POST",
+      body: JSON.stringify({ restaurant_id }),
+    }),
 };
 
 export interface SSEHandlers {

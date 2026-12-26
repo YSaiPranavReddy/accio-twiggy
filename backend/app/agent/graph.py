@@ -250,6 +250,118 @@ def _handle_confirmation_turn(
     yield {"event": "done", "data": {"session_id": session.id, "tool_calls": len(trace), "placed_order": placed_order, "error": placed_order is None}}
 
 
+def _build_execution_timeline(
+    *,
+    constraints_snapshot: dict[str, Any],
+    prefs: dict[str, Any],
+    trace: list[dict[str, Any]],
+    has_recommendations: bool,
+    requires_confirmation: bool,
+    requires_high_value_ack: bool,
+) -> list[dict[str, Any]]:
+    """Build a factual, sanitized execution timeline from real tool calls & constraint state.
+
+    Never includes private reasoning, credentials, API keys, or confirmation tokens.
+    """
+    steps: list[dict[str, Any]] = []
+
+    def _add(label: str, status: str = "done", detail: str | None = None) -> None:
+        steps.append({"step": len(steps) + 1, "label": label, "status": status, "detail": detail})
+
+    # 1. Extracted dietary requirements
+    diet = constraints_snapshot.get("diet", "veg")
+    allergens = constraints_snapshot.get("allergens") or []
+    diet_detail = f"{diet.capitalize()}" + (f" · excluding {', '.join(allergens)}" if allergens else "")
+    _add("Extracted dietary requirements", "done", diet_detail)
+
+    # 2. Retrieved user preferences
+    pref_count = int(prefs.get("order_count") or 0)
+    _add(
+        "Retrieved user preferences",
+        "done",
+        f"{pref_count} past order(s) checked" if pref_count > 0 else "No past orders yet",
+    )
+
+    search_calls = [t for t in trace if t.get("name") == "search_restaurants"]
+    menu_calls = [t for t in trace if t.get("name") == "get_menu"]
+    add_calls = [t for t in trace if t.get("name") == "add_to_cart"]
+    preview_calls = [t for t in trace if t.get("name") == "preview_order"]
+    place_calls = [t for t in trace if t.get("name") == "place_order"]
+
+    # 3. Searched restaurants
+    if search_calls:
+        last_res = search_calls[-1].get("result") or {}
+        if last_res.get("ok"):
+            matched = int(last_res.get("total_matches") or len(last_res.get("restaurants") or []))
+            _add("Searched restaurants", "done", f"{matched} matching open kitchen(s)")
+        else:
+            _add("Searched restaurants", "blocked", (last_res.get("error") or {}).get("code", "BLOCKED"))
+
+    # 4. Retrieved matching menus
+    if menu_calls:
+        total_dishes = sum(len((t.get("result") or {}).get("dishes") or []) for t in menu_calls)
+        _add("Retrieved matching menus", "done", f"{total_dishes} safe dish(es) inspected")
+
+    # 5. Filtered allergen-containing dishes
+    hidden_count = sum(int((t.get("result") or {}).get("hidden_unsafe_count") or 0) for t in menu_calls)
+    allergen_blocked = any(
+        ((t.get("result") or {}).get("error") or {}).get("code") in ("ALLERGEN_CONFLICT", "DIET_VIOLATION")
+        for t in trace
+    )
+    if allergens or hidden_count > 0 or allergen_blocked:
+        if allergen_blocked:
+            _add("Filtered allergen-containing dishes", "blocked", "Incompatible item rejected by guardrail")
+        elif hidden_count > 0:
+            _add("Filtered allergen-containing dishes", "done", f"{hidden_count} unsafe dish(es) hidden")
+        else:
+            label = f"Filtered {', '.join(a.replace('_', ' ') for a in allergens)}-containing dishes"
+            _add(label, "done", "Enforced across search & cart")
+
+    # 6. Applied budget and ETA constraints
+    b_parts: list[str] = []
+    if constraints_snapshot.get("max_budget") is not None:
+        b_parts.append(f"≤ ₹{constraints_snapshot['max_budget']} ({'hard' if constraints_snapshot.get('budget_is_hard') else 'soft'})")
+    if constraints_snapshot.get("max_eta") is not None:
+        b_parts.append(f"≤ {constraints_snapshot['max_eta']} min")
+    if constraints_snapshot.get("min_spice") is not None:
+        b_parts.append(f"spice ≥ {constraints_snapshot['min_spice']}")
+    budget_blocked = any(
+        ((t.get("result") or {}).get("error") or {}).get("code") == "BUDGET_EXCEEDED"
+        for t in trace
+    )
+    if b_parts:
+        _add(
+            "Applied budget and ETA constraints",
+            "blocked" if budget_blocked else "done",
+            " · ".join(b_parts),
+        )
+
+    # 7. Selected best matching dish
+    if has_recommendations or any((t.get("result") or {}).get("ok") for t in add_calls):
+        _add("Selected best matching dish", "done", "Ranked deterministically after safety filters")
+
+    # 8. Added to cart
+    if add_calls:
+        ok_adds = [t for t in add_calls if (t.get("result") or {}).get("ok")]
+        if ok_adds:
+            last_cart = (ok_adds[-1].get("result") or {}).get("cart") or {}
+            _add("Added to cart", "done", f"Cart total ₹{last_cart.get('total', 0)}")
+        else:
+            err_code = ((add_calls[-1].get("result") or {}).get("error") or {}).get("code", "REJECTED")
+            _add("Added to cart", "blocked", err_code)
+
+    # 9. Order preview / confirmation / placement
+    if place_calls:
+        ok_place = any((t.get("result") or {}).get("ok") for t in place_calls)
+        _add("Order placed", "done" if ok_place else "blocked", "Confirmed by user")
+    elif requires_high_value_ack:
+        _add("Awaiting high-value acknowledgement", "pending", "Order exceeds ₹2,000 (2-step guard)")
+    elif requires_confirmation or any((t.get("result") or {}).get("ready_to_place") for t in preview_calls):
+        _add("Awaiting user confirmation", "pending", "Reply 'yes' or click Confirm Order")
+
+    return steps
+
+
 def _persist_and_yield_preview(
     db: Session,
     session: ChatSession,
@@ -337,6 +449,17 @@ def _emit_local_fallback_turn(
     if "local:rules" not in providers_used:
         providers_used.append("local:rules")
 
+    constraints_now = build_constraints_snapshot(db, user, session)
+    prefs_now = commerce.get_preference_summary(db, user)
+    exec_timeline = _build_execution_timeline(
+        constraints_snapshot=constraints_now,
+        prefs=prefs_now,
+        trace=trace,
+        has_recommendations=bool(local_out["recommendations"]),
+        requires_confirmation=bool(session.pending_confirmation_id or session.pending_ack_token),
+        requires_high_value_ack=bool(session.pending_ack_token),
+    )
+
     log_structured(
         "agent_turn",
         provider="local:rules",
@@ -377,6 +500,7 @@ def _emit_local_fallback_turn(
                 "cost_usd": round(prior_cost_usd, 6),
                 "error": False,
                 "recommendations": local_out["recommendations"],
+                "execution_timeline": exec_timeline,
             },
         )
     )
@@ -403,6 +527,7 @@ def _emit_local_fallback_turn(
             "error": False,
             "requires_confirmation": bool(session.pending_confirmation_id or session.pending_ack_token),
             "requires_high_value_ack": bool(session.pending_ack_token),
+            "execution_timeline": exec_timeline,
         },
     }
 
@@ -755,6 +880,15 @@ def run_chat_turn(
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
     fallback_used = execution_mode == "local_rules" or any(p != primary_provider for p in providers_used)
+    final_constraints = build_constraints_snapshot(db, user, session)
+    exec_timeline = _build_execution_timeline(
+        constraints_snapshot=final_constraints,
+        prefs=prefs,
+        trace=tool_trace,
+        has_recommendations=bool(latest_recommendations),
+        requires_confirmation=bool(session.pending_confirmation_id or session.pending_ack_token),
+        requires_high_value_ack=bool(session.pending_ack_token),
+    )
     log_structured(
         "agent_turn",
         provider=provider_used,
@@ -795,6 +929,7 @@ def run_chat_turn(
                 "cost_usd": round(total_cost_usd, 6),
                 "error": had_error,
                 "recommendations": latest_recommendations,
+                "execution_timeline": exec_timeline,
             },
         )
     )
@@ -821,5 +956,6 @@ def run_chat_turn(
             "error": had_error,
             "requires_confirmation": bool(session.pending_confirmation_id or session.pending_ack_token),
             "requires_high_value_ack": bool(session.pending_ack_token),
+            "execution_timeline": exec_timeline,
         },
     }

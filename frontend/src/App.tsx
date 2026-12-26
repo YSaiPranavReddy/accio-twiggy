@@ -7,6 +7,7 @@ import {
   Package,
   ShoppingBag,
   SlidersHorizontal,
+  Terminal,
   User as UserIcon,
   Users,
   X,
@@ -17,6 +18,7 @@ import { BrandLogo } from "./components/BrandLogo";
 import { BrowseView } from "./components/BrowseView";
 import { CartPanel } from "./components/CartPanel";
 import { ChatView } from "./components/ChatView";
+import { ConsoleView } from "./components/ConsoleView";
 import { ConstraintTracker } from "./components/ConstraintTracker";
 import { EvalsView } from "./components/EvalsView";
 import { GroupOrderView } from "./components/GroupOrderView";
@@ -24,11 +26,12 @@ import { OrdersView } from "./components/OrdersView";
 import { ProfileModal } from "./components/ProfileModal";
 import type { CartData, ConstraintTrackerState, OrderData, PreferencesSummary, User } from "./types";
 
-type Tab = "chat" | "browse" | "groups" | "orders" | "evals";
+type Tab = "chat" | "browse" | "groups" | "orders" | "console" | "evals";
 
 function initialTabFromUrl(): Tab {
   if (typeof window !== "undefined") {
     if (window.location.pathname.startsWith("/evals")) return "evals";
+    if (window.location.pathname.startsWith("/console")) return "console";
     if (window.location.pathname.startsWith("/group/")) return "groups";
   }
   return "chat";
@@ -60,7 +63,7 @@ export function App() {
   const navigateTab = useCallback((next: Tab) => {
     setTab(next);
     if (typeof window !== "undefined") {
-      const target = next === "evals" ? "/evals" : "/";
+      const target = next === "evals" ? "/evals" : next === "console" ? "/console" : "/";
       if (window.location.pathname !== target) {
         window.history.pushState({}, "", target);
       }
@@ -178,6 +181,26 @@ export function App() {
     );
   }
 
+  // Public /console MCP & Prompt Injection demo view
+  if (!user && tab === "console") {
+    return (
+      <div className="h-screen flex flex-col bg-[#f6f5f0] overflow-hidden">
+        <header className="h-16 bg-white/95 backdrop-blur-md border-b border-silver-200 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
+          <BrandLogo compact tone="light" subtitle="MCP & Security Console" />
+          <button
+            onClick={() => navigateTab("chat")}
+            className="px-4 py-2 rounded-full border border-gold-400/70 bg-forest-900 hover:bg-forest-800 text-gold-200 text-xs font-semibold tracking-wide transition"
+          >
+            Open Genie App
+          </button>
+        </header>
+        <main className="flex-1 min-h-0 overflow-hidden">
+          <ConsoleView />
+        </main>
+      </div>
+    );
+  }
+
   // Public /evals dashboard view
   if (!user && tab === "evals") {
     return (
@@ -235,6 +258,7 @@ export function App() {
             { id: "browse", label: "Browse", icon: Compass },
             { id: "groups", label: "Groups", icon: Users },
             { id: "orders", label: "Orders", icon: Package },
+            { id: "console", label: "Console", icon: Terminal },
             { id: "evals", label: "Evals", icon: BarChart3 },
           ].map((item) => {
             const Icon = item.icon;
@@ -257,7 +281,7 @@ export function App() {
         </nav>
 
         <div className="flex items-center gap-2">
-          {tab !== "evals" && (
+          {tab !== "evals" && tab !== "console" && (
             <button
               onClick={() => setShowMobileCart(true)}
               className="lg:hidden relative p-2 rounded-full bg-gold-50 text-forest-900 border border-gold-300"
@@ -321,11 +345,12 @@ export function App() {
           {tab === "browse" && <BrowseView user={user} onCartUpdate={setCart} />}
           {tab === "groups" && <GroupOrderView user={user} initialCode={initialGroupCodeFromUrl()} onCartLoaded={setCart} />}
           {tab === "orders" && <OrdersView orders={orders} preferences={prefs} onRefresh={refreshAll} />}
+          {tab === "console" && <ConsoleView />}
           {tab === "evals" && <EvalsView />}
         </main>
 
         {/* Desktop Collapsible Live Cart Rail */}
-        {tab !== "evals" && (
+        {tab !== "evals" && tab !== "console" && (
           cartOpen ? (
             <div className="hidden lg:block w-[360px] shrink-0 h-full transition-all">
               <CartPanel

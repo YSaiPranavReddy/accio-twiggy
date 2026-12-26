@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.models import ChatSession, User
 from app.services.commerce import get_effective_restrictions, get_or_create_cart, set_cart_budget_cap
 from app.services.constants import ALLERGEN_ALIASES
-from app.services.guardrails import tighten_diet
+from app.services.geo import compute_eta_minutes
+from app.services.guardrails import is_dish_safe, tighten_diet
 from app.services.recommendations import get_explainable_recommendations
 
 # 1. Time / ETA expressions — parsed & masked FIRST so "within 30 minutes" NEVER looks like a ₹30 budget!
@@ -332,6 +333,92 @@ def build_constraints_snapshot(
             "suggestions": suggestions or ["Relax budget, ETA, or cuisine to see safe alternatives."],
         }
 
+    # Live cart satisfaction checks for the Constraint Guardian panel
+    cart_total = sum(ci.dish.price * ci.quantity for ci in cart.items) if cart.items else 0
+    cart_eta = (
+        max(
+            compute_eta_minutes(ci.dish.prep_minutes, user.lat, user.lng, cart.restaurant.lat, cart.restaurant.lng)
+            for ci in cart.items
+        )
+        if cart.items and cart.restaurant
+        else 0
+    )
+    min_cart_spice = min((ci.dish.spice_level for ci in cart.items), default=None) if cart.items else None
+    diet_ok = all(is_dish_safe(ci.dish, eff_diet, [])[0] for ci in cart.items) if cart.items else True
+    allergen_ok = all(is_dish_safe(ci.dish, "nonveg", eff_allergens)[0] for ci in cart.items) if cart.items else True
+    city_ok = (
+        cart.restaurant.city.strip().lower() == user.city.strip().lower()
+        if cart.items and cart.restaurant
+        else True
+    )
+    budget_ok = (cart_total <= max_budget) if cart.items else True
+    eta_ok = (max_eta is None or not cart.items or cart_eta <= max_eta)
+    spice_ok = (min_spice is None or not cart.items or (min_cart_spice is not None and min_cart_spice >= min_spice))
+
+    live_checks = [
+        {
+            "key": "diet",
+            "label": eff_diet.capitalize(),
+            "status_text": "Satisfied" if diet_ok else "Conflict",
+            "satisfied": diet_ok,
+            "locked": True,
+        },
+        {
+            "key": "allergens",
+            "label": (
+                ", ".join(f"{a.replace('_', ' ').capitalize()}-free" for a in eff_allergens)
+                if eff_allergens
+                else "No allergen filter"
+            ),
+            "status_text": (
+                "Verified against listed allergens" if (allergen_ok and eff_allergens) else ("Conflict" if not allergen_ok else "None set")
+            ),
+            "satisfied": allergen_ok,
+            "locked": True,
+        },
+        {
+            "key": "max_budget",
+            "label": f"Budget ₹{max_budget}",
+            "status_text": (
+                f"₹{cart_total} / ₹{max_budget}"
+                if cart.items
+                else f"Up to ₹{max_budget} ({'hard' if budget_is_hard else 'soft'})"
+            ),
+            "satisfied": budget_ok,
+            "over_by": max(0, cart_total - max_budget) if cart.items else 0,
+            "locked": budget_is_hard,
+        },
+    ]
+    if max_eta is not None:
+        live_checks.append(
+            {
+                "key": "max_eta",
+                "label": f"Delivery within {max_eta} min",
+                "status_text": f"{cart_eta} min" if cart.items else f"≤ {max_eta} min",
+                "satisfied": eta_ok,
+                "locked": False,
+            }
+        )
+    if min_spice is not None:
+        live_checks.append(
+            {
+                "key": "spice_preference",
+                "label": f"Spice level ≥ {min_spice}",
+                "status_text": f"{min_cart_spice}/5" if min_cart_spice is not None else f"Target ≥ {min_spice}/5",
+                "satisfied": spice_ok,
+                "locked": False,
+            }
+        )
+    live_checks.append(
+        {
+            "key": "city",
+            "label": user.city,
+            "status_text": "Matched" if city_ok else "Mismatch",
+            "satisfied": city_ok,
+            "locked": True,
+        }
+    )
+
     return {
         "diet": eff_diet,
         "diet_locked": True,
@@ -345,7 +432,11 @@ def build_constraints_snapshot(
         "max_eta": max_eta,
         "target_quantity": qty,
         "cuisine": cuisine,
+        "city": user.city,
+        "cart_total": cart_total,
+        "cart_eta_minutes": cart_eta,
         "feasible_count": feasible_count,
         "conflict": conflict,
+        "live_checks": live_checks,
         "recently_changed": list(recently_changed or []),
     }

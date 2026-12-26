@@ -148,6 +148,56 @@ export interface RecommendationCard {
   why_picked: string;
 }
 
+export interface ExecutionTimelineStep {
+  step: number;
+  label: string;
+  status: "done" | "pending" | "blocked";
+  detail?: string | null;
+}
+
+export interface ConstraintLiveCheck {
+  key: string;
+  label: string;
+  status_text: string;
+  satisfied: boolean;
+  locked?: boolean;
+  over_by?: number;
+}
+
+export interface CartRecoveryIssue {
+  type: "ALLERGEN_OR_DIET" | "BUDGET_EXCEEDED" | "ETA_EXCEEDED";
+  severity: "critical" | "hard" | "soft" | "warning";
+  over_by?: number;
+  message: string;
+}
+
+export interface CartRecoverySuggestion {
+  id: string;
+  issue_type: "ALLERGEN_OR_DIET" | "BUDGET_EXCEEDED" | "ETA_EXCEEDED";
+  action: "replace_item" | "remove_item" | "switch_restaurant";
+  label: string;
+  description: string;
+  new_total: number;
+  savings: number;
+  eta_minutes?: number;
+  remove_dish_id: string | null;
+  add_dish_id: string | null;
+  add_quantity: number;
+  fits_budget?: boolean;
+  restaurant_name: string;
+}
+
+export interface CartRecoveryData {
+  has_issues: boolean;
+  issues: CartRecoveryIssue[];
+  suggestions: CartRecoverySuggestion[];
+  cart_total: number;
+  cart_eta_minutes?: number;
+  effective_budget: number;
+  budget_is_hard?: boolean;
+  max_eta?: number | null;
+}
+
 export interface ConstraintConflict {
   has_conflict: boolean;
   message: string;
@@ -167,8 +217,12 @@ export interface ConstraintTrackerState {
   max_eta: number | null;
   target_quantity: number;
   cuisine: string | null;
+  city?: string;
+  cart_total?: number;
+  cart_eta_minutes?: number;
   feasible_count: number;
   conflict: ConstraintConflict | null;
+  live_checks?: ConstraintLiveCheck[];
   recently_changed: string[];
 }
 

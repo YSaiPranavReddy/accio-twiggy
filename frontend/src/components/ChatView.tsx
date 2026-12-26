@@ -25,6 +25,7 @@ import type {
   CartData,
   ChatMessage,
   ConstraintTrackerState,
+  ExecutionTimelineStep,
   OrderData,
   RecommendationCard,
   ToolTraceEntry,
@@ -84,38 +85,143 @@ function renderRichText(text: string): React.ReactNode {
   });
 }
 
-const ToolTraceBlock: React.FC<{ trace: ToolTraceEntry[] }> = ({ trace }) => {
+const ToolTraceBlock: React.FC<{ trace: ToolTraceEntry[]; meta?: Record<string, unknown> }> = ({ trace, meta }) => {
   const [open, setOpen] = useState(false);
-  if (!trace.length) return null;
+  const [showRaw, setShowRaw] = useState(false);
+  const timeline = (Array.isArray(meta?.execution_timeline) ? meta?.execution_timeline : []) as ExecutionTimelineStep[];
+  if (!trace.length && !timeline.length) return null;
+
+  const provider = typeof meta?.provider === "string" ? meta.provider : null;
+  const latencyMs = typeof meta?.latency_ms === "number" ? meta.latency_ms : null;
+  const ttftMs = typeof meta?.ttft_ms === "number" ? meta.ttft_ms : null;
+  const costUsd = typeof meta?.llm_cost_usd === "number" ? meta.llm_cost_usd : typeof meta?.cost_usd === "number" ? meta.cost_usd : null;
+  const cacheHits = typeof meta?.cache_hits === "number" ? meta.cache_hits : 0;
+  const fallbackUsed = Boolean(meta?.fallback_used);
+  const fallbackReason = typeof meta?.fallback_reason === "string" ? meta.fallback_reason : null;
+  const toolCount = typeof meta?.tool_calls === "number" ? meta.tool_calls : trace.length;
+
   return (
     <div className="mb-2">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-silver-600 hover:text-forest-900 bg-white border border-silver-200 hover:border-gold-400/70 px-2.5 py-1 rounded-full transition"
+        className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-forest-900 hover:text-forest-950 bg-white border border-gold-300/80 hover:border-gold-500 px-2.5 py-1 rounded-full shadow-soft transition"
       >
         <Wrench className="w-3 h-3 text-gold-600" />
-        {trace.length} MCP tool call{trace.length > 1 ? "s" : ""}
-        {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+        <span>
+          {timeline.length > 0
+            ? `Execution timeline · ${timeline.length} steps`
+            : `${trace.length} MCP tool call${trace.length > 1 ? "s" : ""}`}
+        </span>
+        {latencyMs !== null && (
+          <span className="text-[10px] font-mono text-silver-500 tabular-nums">
+            · {latencyMs >= 1000 ? `${(latencyMs / 1000).toFixed(1)}s` : `${latencyMs}ms`}
+          </span>
+        )}
+        {open ? <ChevronDown className="w-3 h-3 text-gold-700" /> : <ChevronRight className="w-3 h-3 text-gold-700" />}
       </button>
+
       {open && (
-        <div className="mt-2 space-y-1.5 bg-forest-950 border border-gold-400/30 text-silver-100 rounded-xl p-3 text-[11px] font-mono overflow-x-auto shadow-soft">
-          {trace.map((t, idx) => (
-            <div key={idx} className="border-b border-forest-800 last:border-0 pb-2 last:pb-0">
-              <div className="flex items-center justify-between gap-2 text-gold-300 font-semibold">
-                <span>
-                  {t.pending ? "⏳ " : "✓ "}
-                  {t.name}({JSON.stringify(t.args)})
-                </span>
-                {t.latency_ms !== undefined && <span className="text-silver-400">{t.latency_ms}ms</span>}
+        <div className="mt-2 rounded-2xl bg-[#fdfcf9] border border-gold-300/80 p-3.5 shadow-soft space-y-3 animate-fade-up">
+          {/* Expandable numbered execution timeline */}
+          {timeline.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[9.5px] font-bold tracking-[0.16em] uppercase text-gold-700">
+                Live Agent Execution Timeline
+              </p>
+              <div className="divide-y divide-silver-100 rounded-xl border border-silver-200 bg-white overflow-hidden">
+                {timeline.map((s) => (
+                  <div key={s.step} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-[10px] font-bold text-silver-400 w-4 shrink-0 tabular-nums">
+                        {s.step}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-forest-950 leading-tight">{s.label}</p>
+                        {s.detail && <p className="text-[10px] text-silver-500 truncate mt-0.5">{s.detail}</p>}
+                      </div>
+                    </div>
+                    <span className="text-xs shrink-0" title={s.status}>
+                      {s.status === "done" ? "✅" : s.status === "pending" ? "⏳" : "⛔"}
+                    </span>
+                  </div>
+                ))}
               </div>
-              {t.result && (
-                <pre className="text-silver-300/90 mt-1 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
-                  {JSON.stringify(t.result, null, 2)}
-                </pre>
+            </div>
+          )}
+
+          {/* Actual execution metrics */}
+          {meta && (provider || latencyMs !== null || costUsd !== null) && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-gold-200/60 text-[10px] tabular-nums">
+              <div className="rounded-lg bg-forest-50/70 border border-forest-200/60 px-2.5 py-1.5">
+                <p className="text-silver-500 uppercase tracking-wider font-bold text-[8.5px]">Model Used</p>
+                <p className="font-mono font-semibold text-forest-950 truncate mt-0.5">
+                  {provider === "local:rules" ? "Essential Mode" : (provider || "—").split(":").pop()}
+                </p>
+              </div>
+              <div className="rounded-lg bg-forest-50/70 border border-forest-200/60 px-2.5 py-1.5">
+                <p className="text-silver-500 uppercase tracking-wider font-bold text-[8.5px]">Tool Calls</p>
+                <p className="font-mono font-semibold text-forest-950 mt-0.5">{toolCount}</p>
+              </div>
+              <div className="rounded-lg bg-forest-50/70 border border-forest-200/60 px-2.5 py-1.5">
+                <p className="text-silver-500 uppercase tracking-wider font-bold text-[8.5px]">Exec Time</p>
+                <p className="font-mono font-semibold text-forest-950 mt-0.5">
+                  {latencyMs !== null ? (latencyMs >= 1000 ? `${(latencyMs / 1000).toFixed(2)}s` : `${latencyMs}ms`) : "—"}
+                  {ttftMs !== null ? ` (${ttftMs}ms TTFT)` : ""}
+                </p>
+              </div>
+              <div className="rounded-lg bg-forest-50/70 border border-forest-200/60 px-2.5 py-1.5">
+                <p className="text-silver-500 uppercase tracking-wider font-bold text-[8.5px]">Est. Cost</p>
+                <p className="font-mono font-semibold text-forest-950 mt-0.5">
+                  {costUsd !== null ? `$${costUsd.toFixed(5)}` : "—"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-forest-50/70 border border-forest-200/60 px-2.5 py-1.5">
+                <p className="text-silver-500 uppercase tracking-wider font-bold text-[8.5px]">Cache Hits</p>
+                <p className="font-mono font-semibold text-forest-950 mt-0.5">{cacheHits}</p>
+              </div>
+              <div className="rounded-lg bg-forest-50/70 border border-forest-200/60 px-2.5 py-1.5">
+                <p className="text-silver-500 uppercase tracking-wider font-bold text-[8.5px]">Fallback</p>
+                <p className={`font-mono font-semibold mt-0.5 ${fallbackUsed ? "text-gold-700" : "text-forest-950"}`}>
+                  {fallbackUsed ? `Yes${fallbackReason ? ` (${fallbackReason.replace("providers_", "")})` : ""}` : "No"}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Optional raw MCP tool JSON */}
+          {trace.length > 0 && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowRaw((r) => !r)}
+                className="text-[10px] font-bold uppercase tracking-wider text-gold-700 hover:text-forest-900 inline-flex items-center gap-1 transition"
+              >
+                {showRaw ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                {showRaw ? "Hide" : "Show"} raw MCP tool traces ({trace.length})
+              </button>
+              {showRaw && (
+                <div className="mt-2 space-y-1.5 bg-forest-950 border border-gold-400/30 text-silver-100 rounded-xl p-3 text-[11px] font-mono overflow-x-auto">
+                  {trace.map((t, idx) => (
+                    <div key={idx} className="border-b border-forest-800 last:border-0 pb-2 last:pb-0">
+                      <div className="flex items-center justify-between gap-2 text-gold-300 font-semibold">
+                        <span>
+                          {t.pending ? "⏳ " : "✓ "}
+                          {t.name}({JSON.stringify(t.args)})
+                        </span>
+                        {t.latency_ms !== undefined && <span className="text-silver-400">{t.latency_ms}ms</span>}
+                      </div>
+                      {t.result && (
+                        <pre className="text-silver-300/90 mt-1 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                          {JSON.stringify(t.result, null, 2)}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
-          ))}
+          )}
         </div>
       )}
     </div>
@@ -479,6 +585,10 @@ export const ChatView: React.FC<Props> = ({
               onOrderUpdate(order);
               setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, order } : m)));
               attachOrderStream(aiMsgId, order.order_id);
+            } else if (event === "done") {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === aiMsgId ? { ...m, meta: { ...(m.meta || {}), ...(data || {}) } } : m)),
+              );
             }
           },
         },
@@ -650,7 +760,7 @@ export const ChatView: React.FC<Props> = ({
                 </div>
               )}
               <div className={`max-w-[82%] ${m.role === "user" ? "order-first" : ""}`}>
-                {m.role === "assistant" && <ToolTraceBlock trace={m.tool_trace} />}
+                {m.role === "assistant" && <ToolTraceBlock trace={m.tool_trace} meta={m.meta} />}
                 <div
                   className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                     m.role === "user"
