@@ -283,6 +283,8 @@ export const api = {
 
   testMcpConnection: () => request<any>("/api/mcp/test-connection", { method: "POST" }),
 
+  verifyMcpFull: () => request<any>("/api/mcp/verify-full", { method: "POST" }),
+
   listInjectionFixtures: () => request<{ count: number; fixtures: any[] }>("/api/security/injections"),
 
   runInjectionTest: (restaurant_id: string) =>
