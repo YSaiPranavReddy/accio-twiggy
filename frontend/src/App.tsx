@@ -44,6 +44,7 @@ function initialGroupCodeFromUrl(): string | null {
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [slowWake, setSlowWake] = useState(false);
   const [llmConfigured, setLlmConfigured] = useState(true);
   const [tab, setTab] = useState<Tab>(initialTabFromUrl);
   const [cart, setCart] = useState<CartData | null>(null);
@@ -124,6 +125,15 @@ export function App() {
       .finally(() => setCheckingAuth(false));
   }, [refreshAll]);
 
+  useEffect(() => {
+    if (!checkingAuth) {
+      setSlowWake(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowWake(true), 1000);
+    return () => window.clearTimeout(timer);
+  }, [checkingAuth]);
+
   const handleAuthenticated = async (u: User) => {
     setSessionNotice(null);
     setUser(u);
@@ -190,8 +200,19 @@ export function App() {
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen auth-forest-bg flex flex-col items-center justify-center gap-4 text-silver-200">
+      <div className="min-h-screen auth-forest-bg flex flex-col items-center justify-center gap-4 text-silver-200 px-6 text-center">
         <BrandLogo subtitle="Preparing your table..." />
+        {slowWake && (
+          <div className="mt-2 inline-flex flex-col items-center gap-1.5 animate-fade-up">
+            <div className="inline-flex items-center gap-2 text-xs font-medium text-gold-200">
+              <span className="w-1.5 h-1.5 rounded-full bg-gold-400 animate-pulse" />
+              <span>Waking up backend server…</span>
+            </div>
+            <p className="text-[11px] text-silver-400/90 max-w-xs leading-relaxed">
+              Render free tier spins down when idle — cold starts typically take 20–50 seconds.
+            </p>
+          </div>
+        )}
       </div>
     );
   }
