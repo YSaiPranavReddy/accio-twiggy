@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ApiToken, User
+from app.models import ApiToken, Cart, User
+
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 from app.services.errors import AppError
 from app.services.geo import get_city_center
 from app.services.guardrails import normalize_allergens, normalize_city, normalize_diet
@@ -62,10 +65,10 @@ def signup_user(
     budget: int = 500,
 ) -> tuple[User, str]:
     clean_email = email.strip().lower()
-    if "@" not in clean_email:
+    if not EMAIL_RE.match(clean_email):
         raise AppError("INVALID_EMAIL", "Please provide a valid email address.", http_status=400)
-    if len(password) < 6:
-        raise AppError("WEAK_PASSWORD", "Password must be at least 6 characters.", http_status=400)
+    if len(password) < 8:
+        raise AppError("WEAK_PASSWORD", "Password must be at least 8 characters.", http_status=400)
     existing = db.scalar(select(User).where(User.email == clean_email))
     if existing:
         raise AppError("EMAIL_EXISTS", "An account with this email already exists.", "Try logging in instead.", 409)
@@ -89,6 +92,9 @@ def signup_user(
         is_eval=False,
     )
     db.add(user)
+    db.flush()
+    # Create the user's initial cart atomically in the same transaction to eliminate first-login races
+    db.add(Cart(user_id=user.id, session_allergens=[], session_diet=None, max_total_cap=None))
     db.commit()
     db.refresh(user)
     token = issue_token(db, user, label="signup")
@@ -133,6 +139,8 @@ def create_eval_user_token(
         is_eval=True,
     )
     db.add(user)
+    db.flush()
+    db.add(Cart(user_id=user.id, session_allergens=[], session_diet=None, max_total_cap=None))
     db.commit()
     db.refresh(user)
     token = issue_token(db, user, label="eval")

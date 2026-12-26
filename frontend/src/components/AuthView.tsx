@@ -157,7 +157,7 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
-                      minLength={6}
+                      minLength={mode === "signup" ? 8 : 6}
                       placeholder="••••••••"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-100 outline-none text-sm"
                     />

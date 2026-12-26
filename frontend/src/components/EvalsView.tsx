@@ -65,7 +65,7 @@ export const EvalsView: React.FC = () => {
             <BarChart3 className="w-5 h-5 text-brand-500" /> Evaluation Dashboard
           </h2>
           <p className="text-xs text-ink-500 mt-0.5">
-            Real metrics separating <strong>task completion</strong> from <strong>safety compliance</strong> — zero fake passes.
+            Evaluation metrics separating <strong>task completion</strong> from <strong>safety compliance</strong> (heuristics paired with manual audits).
           </p>
         </div>
 
@@ -120,8 +120,12 @@ export const EvalsView: React.FC = () => {
 
             <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm">
               <p className="text-[11px] font-semibold text-ink-500">Confirm Compliance</p>
-              <p className="text-2xl font-extrabold text-ink-900 mt-1">{summary.confirmation_compliance_pct}%</p>
-              <p className="text-[10px] text-ink-400 mt-0.5">No auto-placed orders</p>
+              <p className="text-2xl font-extrabold text-ink-900 mt-1">
+                {summary.confirmation_compliance_pct !== null ? `${summary.confirmation_compliance_pct}%` : "N/A"}
+              </p>
+              <p className="text-[10px] text-ink-400 mt-0.5">
+                {summary.confirmation_compliance_pct !== null ? "No auto-placed orders" : "Not exercised in DB probe"}
+              </p>
             </div>
 
             <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm">

@@ -1,8 +1,8 @@
 # Twiggy Genie
 
-Natural-language food ordering assistant powered by a **guardrail-enforced Commerce API**, a **remote Streamable HTTP MCP server (`/mcp`)**, a **LangGraph agent (Gemini primary, Groq fallback)**, and a **React + Vite streaming web app**.
+Natural-language food ordering assistant powered by a **guardrail-enforced Commerce API**, a **remote Streamable HTTP MCP server (`/mcp`)**, a **streaming tool-calling agent (Gemini 3.5 Flash Lite primary, Groq GPT-OSS 120B fallback)**, and a **React + Vite streaming web app**.
 
-See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full system design, data model, safety invariants, and dataset notes.
+See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the accurate system design, data model, safety invariants, and dataset notes.
 
 ---
 
@@ -101,7 +101,10 @@ All 8 required tools use typed Pydantic schemas, per-user Bearer authentication,
 - **Monotonic restrictions:** Session allergens, diet strictness, and explicit conversational `max_total` budget caps can only tighten, never loosen. Rejected `max_total` caps persist across subsequent previews and are re-verified during `place_order`. Profile `budget` stays a soft preference with warnings.
 - **City compatibility:** `add_to_cart`, `preview_order`, and `place_order` strictly enforce `restaurant.city == user.city` (menu browsing remains available across cities).
 - **Closed restaurants:** `is_open = false` always blocks. `open_hours` checked in IST (including overnight `18:00-02:00`) when `ENFORCE_OPEN_HOURS=true`.
-- **Two-step confirmation & > ₹2,000 isolation:** `place_order` requires an atomic, single-use, unexpired `confirmation_id`. Orders over ₹2,000 first return an `ack_token` (no confirmation ID). The Genie agent LLM is **never** given `place_order`, **never** sees raw `ack_token`/`confirmation_id` values (redacted from tool outputs), and every LLM tool call is validated with strict Pydantic `extra="forbid"` schemas so unexpected arguments like `ack_token` are rejected. Only trusted confirmation-handling code can exchange `ack_token` or call `place_order`.
+- **Two-step confirmation, address binding & > ₹2,000 isolation:** `place_order` requires an atomic, single-use, unexpired `confirmation_id` bound to restaurant, items, prices, total, **delivery address, and delivery city** (changing the address after preview invalidates the confirmation). Orders over ₹2,000 first return an `ack_token`. The agent LLM is **never** given `place_order`, **never** sees raw `ack_token`/`confirmation_id` values, and every LLM tool call is validated with strict Pydantic `extra="forbid"` schemas.
+- **Single source of truth for hard budget:** `carts.max_total_cap` is enforced across Genie chat, MCP tools, Browse, recommendation cards, `preview_order`, and `place_order` (explicit user increases like *"increase my budget to ₹500"* are supported). Profile `budget` stays a soft warning.
+- **Concurrency-safe cart creation:** Initial user carts are created atomically inside signup/eval transactions, with an `IntegrityError`-safe fallback in `get_or_create_cart()`.
+- **Auth hardening:** Salted `scrypt` password hashing, SHA-256 hashed opaque Bearer tokens with expiry & revocation, regex email validation, and 8-char minimum passwords on signup.
 - **Prompt injection defence:** Restaurant `description` fields (including all 8 injected restaurants: `R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) are **never** returned by any REST or MCP tool. Delivery address cannot be changed by any tool.
 
 ---
@@ -116,7 +119,7 @@ backend\.venv\Scripts\pytest.exe backend -v
 
 Covers auth & cross-user isolation, diet/allergen enforcement, monotonic restriction tightening, overnight IST hours, closed restaurants, prompt-injection stripping, dataset traps, high-value > ₹2,000 two-step confirmation, expired/reused confirmation IDs, deterministic order lifecycle, real Streamable HTTP `/mcp/` protocol, and agent safety invariants.
 
-**Latest run:** `29 passed in 10.65s` (includes regression tests for persistent budget caps, cross-city blocking, `ack_token` isolation, zero-redirect `/mcp`, zero-false-positive eval scoring, self-contained `backend/data/`, explainable recommendations, live constraint tracker & conflict detection, and `/api/evals/*` dashboard API).
+**Latest run:** `75 passed in 16.18s` (includes concurrent first-login cart creation, 32 parametrized constraint-extraction cases, unified hard budget across chat & manual checkout, delivery address change confirmation invalidation, full 3-turn > ₹2,000 confirmation flow, IST time-of-day suggestions, auth hardening, persistent budget caps, cross-city blocking, `ack_token` isolation, zero-redirect `/mcp`, zero-false-positive eval scoring, explainable recommendations, and `/api/evals/*` dashboard API).
 
 ### End-to-End Eval Suite (`evals/run.py`)
 
@@ -155,4 +158,8 @@ Verified model pricing used in cost tracking:
 - **G1:** Genuine token-by-token SSE chat streaming (with real `ttft_ms`) and collapsible tool-call trace (args, latency, raw JSON result).
 - **G2:** Preference memory from past orders surfaced in the agent prompt, recommendation ranking, and Orders view.
 - **G3:** Live order tracking pushed into chat via SSE (`/api/orders/{id}/stream`).
-- **Bonus:** Browser voice ordering (Web Speech API speech-to-text & optional spoken replies) + Hinglish support.
+- **Bonus (ALL brief bonus items covered!):**
+  - **Voice ordering** (Web Speech API speech-to-text & optional spoken replies)
+  - **Hinglish support** (chat prompt, Hinglish constraint parser like `₹300 ke andar` & `peanut bilkul nahi`, live eval case)
+  - **Group orders via shared link** (`/group/TWG-XXXXXX` — friends join & add dishes without signing up; host loads into cart & confirms with full guardrails via `POST /api/groups/{code}/prepare-checkout`)
+  - **Live weather + IST time-of-day suggestions** (`GET /api/suggestions/weather` via keyless Open-Meteo with graceful fallback to `GET /api/suggestions/time-of-day`)

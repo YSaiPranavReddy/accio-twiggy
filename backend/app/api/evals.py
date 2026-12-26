@@ -111,9 +111,14 @@ def _enrich_run(mode: str, raw: dict[str, Any]) -> dict[str, Any]:
         for k, v in sorted(cat_stats.items(), key=lambda kv: (-kv[1]["total"], kv[0]))
     ]
 
+    summary = dict(raw.get("summary") or {})
+    if mode == "guardrails":
+        # Guardrails mode probes DB/MCP filters only and does NOT exercise confirmation turns
+        summary["confirmation_compliance_pct"] = None
+
     return {
         "mode": mode,
-        "summary": raw.get("summary") or {},
+        "summary": summary,
         "failure_categories": [{"code": k, "count": v} for k, v in failure_counts.most_common()],
         "violation_categories": [{"code": k, "count": v} for k, v in violation_counts.most_common()],
         "categories": categories_out,

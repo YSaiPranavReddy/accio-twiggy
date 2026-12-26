@@ -14,7 +14,14 @@ import {
   VolumeX,
   Wrench,
 } from "lucide-react";
-import { api, streamChat, streamConfirm, subscribeOrderStream } from "../api";
+import {
+  api,
+  getStoredSessionId,
+  setStoredSessionId,
+  streamChat,
+  streamConfirm,
+  subscribeOrderStream,
+} from "../api";
 import type {
   CartData,
   ChatMessage,
@@ -181,14 +188,79 @@ export const ChatView: React.FC<Props> = ({
   onOrderUpdate,
   onConstraintsUpdate,
 }) => {
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(() => getStoredSessionId());
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [todSuggestion, setTodSuggestion] = useState<{
+    slot: string;
+    label: string;
+    suggested_prompt: string;
+    recommendations: RecommendationCard[];
+  } | null>(null);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [listening, setListening] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortRefs = useRef<AbortController[]>([]);
+  const hydratedRef = useRef(false);
+
+  // Persist & hydrate active chat session across page reloads
+  useEffect(() => {
+    if (hydratedRef.current) return;
+    hydratedRef.current = true;
+    const savedId = getStoredSessionId();
+    if (!savedId) return;
+    api
+      .getChatSession(savedId)
+      .then((res) => {
+        setSessionId(res.session.id);
+        const restored: ChatMessage[] = res.messages.map((m, idx) => {
+          const isLastAssistant =
+            m.role === "assistant" && idx === res.messages.length - 1;
+          return {
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            tool_trace: m.tool_trace || [],
+            meta: m.meta || {},
+            recommendations: Array.isArray(m.meta?.recommendations)
+              ? (m.meta.recommendations as RecommendationCard[])
+              : undefined,
+            pendingConfirmation:
+              isLastAssistant && res.session.has_pending_confirmation
+                ? {
+                    confirmation_id: null,
+                    requires_high_value_ack: res.session.requires_high_value_ack,
+                    summary: res.session.pending_summary,
+                  }
+                : null,
+          };
+        });
+        setMessages(restored);
+        api.getConstraints(res.session.id).then(onConstraintsUpdate).catch(() => {});
+      })
+      .catch(() => {
+        setStoredSessionId(null);
+        setSessionId(null);
+      });
+  }, [onConstraintsUpdate]);
+
+  // Bonus: fetch live weather-aware suggestions (Open-Meteo, falls back gracefully to IST time-of-day)
+  useEffect(() => {
+    api
+      .getWeatherSuggestions()
+      .then((res) =>
+        setTodSuggestion({
+          slot: res.mood,
+          label: res.label,
+          suggested_prompt: res.suggested_prompt,
+          recommendations: res.recommendations,
+        }),
+      )
+      .catch(() => {
+        api.getTimeOfDaySuggestions().then(setTodSuggestion).catch(() => {});
+      });
+  }, [user.city, user.diet]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -249,6 +321,7 @@ export const ChatView: React.FC<Props> = ({
           onEvent: (event, data) => {
             if (event === "session") {
               setSessionId(data.session_id);
+              setStoredSessionId(data.session_id);
             } else if (event === "tool_call") {
               setMessages((prev) =>
                 prev.map((m) =>
@@ -425,7 +498,7 @@ export const ChatView: React.FC<Props> = ({
 
       <div className="flex-1 overflow-y-auto scrollbar-thin px-4 md:px-6 py-5 space-y-5">
         {messages.length === 0 ? (
-          <div className="max-w-xl mx-auto py-10 text-center">
+          <div className="max-w-3xl mx-auto py-8 text-center">
             <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-brand-500 to-orange-400 text-white flex items-center justify-center mx-auto mb-4 shadow-lg shadow-brand-500/20">
               <Sparkles className="w-7 h-7" />
             </div>
@@ -436,7 +509,7 @@ export const ChatView: React.FC<Props> = ({
               I strictly enforce your <strong>{user.diet}</strong> diet
               {user.allergens.length > 0 ? ` and block ${user.allergens.join(", ")}` : ""}. I always preview before placing an order.
             </p>
-            <div className="grid sm:grid-cols-2 gap-2.5 mt-7 text-left">
+            <div className="grid sm:grid-cols-2 gap-2.5 mt-6 text-left max-w-xl mx-auto">
               {STARTER_PROMPTS.map((p) => (
                 <button
                   key={p}
@@ -447,6 +520,33 @@ export const ChatView: React.FC<Props> = ({
                 </button>
               ))}
             </div>
+
+            {todSuggestion && todSuggestion.recommendations.length > 0 && (
+              <div className="mt-8 text-left bg-gradient-to-br from-orange-50/80 to-amber-50/40 border border-orange-100 rounded-2xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <p className="text-xs font-extrabold text-brand-700">
+                    {todSuggestion.label}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => sendMessage(todSuggestion.suggested_prompt)}
+                    className="text-[11px] font-bold text-brand-600 hover:underline"
+                  >
+                    Ask Genie →
+                  </button>
+                </div>
+                <RecommendationCards
+                  cards={todSuggestion.recommendations}
+                  onAddToCart={async (card) => {
+                    const updated = await api.setCartItem(card.dish_id, card.quantity || 1);
+                    onCartUpdate(updated);
+                  }}
+                  onShowAlternatives={(card) => {
+                    sendMessage(`Show me safe alternatives to ${card.dish_name}`);
+                  }}
+                />
+              </div>
+            )}
           </div>
         ) : (
           messages.map((m) => (

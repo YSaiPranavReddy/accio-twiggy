@@ -114,6 +114,7 @@ class Cart(Base):
     session_allergens: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     session_diet: Mapped[str | None] = mapped_column(String(24), nullable=True)
     max_total_cap: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_group_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="cart")
@@ -218,3 +219,39 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     session: Mapped[ChatSession] = relationship(back_populates="messages")
+
+
+class GroupOrder(Base):
+    __tablename__ = "group_orders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    code: Mapped[str] = mapped_column(String(16), unique=True, index=True, nullable=False)
+    host_user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"), nullable=False)
+    restaurant_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(120), default="Group Food Order", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="OPEN", nullable=False)  # OPEN, ORDERED
+    placed_order_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    items: Mapped[list[GroupOrderItem]] = relationship(back_populates="group", cascade="all, delete-orphan")
+
+
+class GroupOrderItem(Base):
+    __tablename__ = "group_order_items"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    group_id: Mapped[str] = mapped_column(ForeignKey("group_orders.id", ondelete="CASCADE"), index=True, nullable=False)
+    participant_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    owner_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id"), nullable=False)
+    dish_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    veg_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    allergens: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    unit_price: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    line_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    group: Mapped[GroupOrder] = relationship(back_populates="items")

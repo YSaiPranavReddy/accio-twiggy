@@ -19,7 +19,27 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string | null): void {
   if (token) localStorage.setItem("twiggy_token", token);
-  else localStorage.removeItem("twiggy_token");
+  else {
+    localStorage.removeItem("twiggy_token");
+    localStorage.removeItem("twiggy_active_session_id");
+  }
+}
+
+export function getStoredSessionId(): string | null {
+  return localStorage.getItem("twiggy_active_session_id");
+}
+
+export function setStoredSessionId(sessionId: string | null): void {
+  if (sessionId) localStorage.setItem("twiggy_active_session_id", sessionId);
+  else localStorage.removeItem("twiggy_active_session_id");
+}
+
+export function getGroupParticipantToken(): string | null {
+  return localStorage.getItem("twiggy_group_owner_token");
+}
+
+export function setGroupParticipantToken(token: string): void {
+  localStorage.setItem("twiggy_group_owner_token", token);
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -162,6 +182,81 @@ export const api = {
     request<{ available_modes: string[]; runs: Record<string, EvalSummary> }>("/api/evals/summary"),
 
   getEvalRun: (mode: "agent" | "guardrails") => request<EvalRunData>(`/api/evals/runs/${mode}`),
+
+  getChatSession: (sessionId: string) =>
+    request<{
+      session: {
+        id: string;
+        title: string;
+        has_pending_confirmation: boolean;
+        requires_high_value_ack: boolean;
+        pending_summary: CartData | null;
+      };
+      messages: Array<{
+        id: string;
+        role: "user" | "assistant";
+        content: string;
+        tool_trace: any[];
+        meta: Record<string, any>;
+      }>;
+    }>(`/api/chat/sessions/${encodeURIComponent(sessionId)}`),
+
+  getTimeOfDaySuggestions: () =>
+    request<{
+      slot: string;
+      hour_ist: number;
+      label: string;
+      suggested_prompt: string;
+      recommendations: RecommendationCard[];
+    }>("/api/suggestions/time-of-day"),
+
+  getWeatherSuggestions: () =>
+    request<{
+      source: string;
+      mood: string;
+      weather: { temperature_c: number; precipitation_mm: number; is_rainy: boolean } | null;
+      label: string;
+      suggested_prompt: string;
+      recommendations: RecommendationCard[];
+    }>("/api/suggestions/weather"),
+
+  listMyGroups: () => request<{ groups: any[] }>("/api/groups"),
+
+  createGroup: (restaurant_id: string, title: string) =>
+    request<any>("/api/groups", { method: "POST", body: JSON.stringify({ restaurant_id, title }) }),
+
+  getGroup: (code: string) => {
+    const pt = getGroupParticipantToken();
+    return request<any>(`/api/groups/${encodeURIComponent(code)}`, {
+      headers: pt ? { "X-Participant-Token": pt } : undefined,
+    });
+  },
+
+  addGroupItem: (code: string, participant_name: string, dish_id: string, quantity: number) => {
+    const pt = getGroupParticipantToken();
+    return request<any>(`/api/groups/${encodeURIComponent(code)}/items`, {
+      method: "POST",
+      headers: pt ? { "X-Participant-Token": pt } : undefined,
+      body: JSON.stringify({ participant_name, dish_id, quantity, participant_token: pt || undefined }),
+    }).then((res) => {
+      if (res?.participant_token) setGroupParticipantToken(res.participant_token);
+      return res;
+    });
+  },
+
+  removeGroupItem: (code: string, item_id: string) => {
+    const pt = getGroupParticipantToken();
+    return request<any>(`/api/groups/${encodeURIComponent(code)}/items/${encodeURIComponent(item_id)}`, {
+      method: "DELETE",
+      headers: pt ? { "X-Participant-Token": pt } : undefined,
+    });
+  },
+
+  reopenGroup: (code: string) =>
+    request<any>(`/api/groups/${encodeURIComponent(code)}/reopen`, { method: "POST" }),
+
+  prepareGroupCheckout: (code: string) =>
+    request<any>(`/api/groups/${encodeURIComponent(code)}/prepare-checkout`, { method: "POST" }),
 };
 
 export interface SSEHandlers {

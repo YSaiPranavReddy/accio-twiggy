@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import auth, chat, commerce, evals
+from app.api import auth, chat, commerce, evals, groups
 from app.config import get_settings
 from app.db import get_session_factory, init_db
 from app.mcp.server import build_mcp_asgi_app, mcp
@@ -70,6 +70,7 @@ def create_app() -> FastAPI:
     app.include_router(commerce.router)
     app.include_router(chat.router)
     app.include_router(evals.router)
+    app.include_router(groups.router)
 
     # Mount official MCP Streamable HTTP server at BOTH /mcp and /mcp/ directly (no 307 redirect!)
     mcp_app = build_mcp_asgi_app()

@@ -65,6 +65,185 @@ def get_active_constraints(
     return build_constraints_snapshot(db, user, session)
 
 
+@router.get("/suggestions/time-of-day")
+def time_of_day_suggestions(
+    hour_ist: int | None = Query(default=None, ge=0, le=23),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Bonus: Time-of-day smart food suggestions computed in IST using real explainable ranking."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    ist_now = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Kolkata"))
+    hour = hour_ist if hour_ist is not None else ist_now.hour
+
+    if 6 <= hour < 11:
+        slot, label, cuisine, max_eta, prompt = (
+            "breakfast",
+            "Good morning — quick breakfast picks",
+            "South Indian",
+            30,
+            "Quick South Indian breakfast under ₹250 within 30 minutes",
+        )
+    elif 11 <= hour < 16:
+        slot, label, cuisine, max_eta, prompt = (
+            "lunch",
+            "Lunchtime — balanced safe picks",
+            None,
+            35,
+            "A filling lunch under ₹350 within 35 minutes",
+        )
+    elif 16 <= hour < 19:
+        slot, label, cuisine, max_eta, prompt = (
+            "snacks",
+            "Evening snack hour — light & fast",
+            "Street Food",
+            30,
+            "Quick evening snack under ₹250 within 30 minutes",
+        )
+    elif 19 <= hour < 23:
+        slot, label, cuisine, max_eta, prompt = (
+            "dinner",
+            "Dinner time — top-rated dishes in your city",
+            None,
+            40,
+            "Top-rated dinner under ₹400",
+        )
+    else:
+        slot, label, cuisine, max_eta, prompt = (
+            "late_night",
+            "Late-night cravings — fastest open kitchens",
+            None,
+            35,
+            "Something comforting under ₹350 that arrives fast",
+        )
+
+    recs = get_explainable_recommendations(
+        db,
+        user,
+        cuisine=cuisine,
+        max_price=user.budget,
+        max_eta=max_eta,
+        limit=3,
+    )
+    if not recs["recommendations"]:
+        recs = get_explainable_recommendations(db, user, max_eta=None, limit=3)
+
+    return {
+        "slot": slot,
+        "hour_ist": hour,
+        "label": label,
+        "suggested_prompt": prompt,
+        "recommendations": recs["recommendations"],
+    }
+
+
+@router.get("/suggestions/weather")
+def weather_suggestions(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Bonus: Live weather-aware food suggestions via keyless Open-Meteo API with graceful offline fallback."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    import httpx
+
+    weather_info: dict | None = None
+    try:
+        resp = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": user.lat,
+                "longitude": user.lng,
+                "current": "temperature_2m,precipitation,weather_code",
+            },
+            timeout=3.5,
+        )
+        if resp.status_code == 200:
+            cur = resp.json().get("current") or {}
+            temp = cur.get("temperature_2m")
+            precip = float(cur.get("precipitation") or 0.0)
+            code = int(cur.get("weather_code") or 0)
+            if temp is not None:
+                is_rainy = precip > 0.1 or code in {51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 96, 99}
+                weather_info = {
+                    "temperature_c": round(float(temp), 1),
+                    "precipitation_mm": precip,
+                    "weather_code": code,
+                    "is_rainy": is_rainy,
+                }
+    except Exception:
+        weather_info = None
+
+    if weather_info:
+        t = weather_info["temperature_c"]
+        if weather_info["is_rainy"]:
+            mood, label, cuisine, min_spice, prompt = (
+                "rainy",
+                f"🌧️ {t}°C & rainy in {user.city} — hot spicy comfort picks",
+                None,
+                3,
+                "Something hot and spicy for rainy weather under ₹350",
+            )
+        elif t >= 32:
+            mood, label, cuisine, min_spice, prompt = (
+                "hot",
+                f"☀️ {t}°C & warm in {user.city} — light, cooling picks",
+                "Healthy",
+                None,
+                "Something light and fresh for hot weather under ₹300",
+            )
+        elif t <= 22:
+            mood, label, cuisine, min_spice, prompt = (
+                "cool",
+                f"🌥️ {t}°C & cool in {user.city} — cozy warm bowls & biryani",
+                "Biryani",
+                None,
+                "Warm cozy biryani or curry under ₹400",
+            )
+        else:
+            mood, label, cuisine, min_spice, prompt = (
+                "pleasant",
+                f"🌤️ {t}°C in {user.city} — top-rated picks right now",
+                None,
+                None,
+                "Top-rated meal in my city under ₹350",
+            )
+
+        recs = get_explainable_recommendations(
+            db,
+            user,
+            cuisine=cuisine,
+            max_price=user.budget,
+            min_spice=min_spice,
+            limit=3,
+        )
+        if not recs["recommendations"]:
+            recs = get_explainable_recommendations(db, user, max_price=user.budget, limit=3)
+
+        return {
+            "source": "open-meteo",
+            "mood": mood,
+            "weather": weather_info,
+            "label": label,
+            "suggested_prompt": prompt,
+            "recommendations": recs["recommendations"],
+        }
+
+    # Graceful offline fallback to IST time-of-day suggestions
+    ist_hour = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).hour
+    fallback = time_of_day_suggestions(hour_ist=ist_hour, user=user, db=db)
+    return {
+        "source": "time_of_day_fallback",
+        "mood": fallback["slot"],
+        "weather": None,
+        "label": f"🕒 {fallback['label']}",
+        "suggested_prompt": fallback["suggested_prompt"],
+        "recommendations": fallback["recommendations"],
+    }
+
+
 @router.get("/restaurants")
 def list_restaurants(
     query: str | None = None,

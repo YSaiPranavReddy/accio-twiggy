@@ -6,35 +6,78 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models import ChatSession, User
-from app.services.commerce import get_effective_restrictions, get_or_create_cart
+from app.services.commerce import get_effective_restrictions, get_or_create_cart, set_cart_budget_cap
 from app.services.constants import ALLERGEN_ALIASES
 from app.services.guardrails import tighten_diet
 from app.services.recommendations import get_explainable_recommendations
 
-BUDGET_PATTERN = re.compile(
-    r"(?:under|below|within|max(?:imum)?|budget(?:\s+of)?|up\s*to|less\s+than|ke\s+andar|tak)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})",
-    re.IGNORECASE,
-)
+# 1. Time / ETA expressions — parsed & masked FIRST so "within 30 minutes" NEVER looks like a ₹30 budget!
 ETA_PATTERN = re.compile(
-    r"(?:within|in|under|less\s+than)\s*(\d{1,3})\s*(?:min|mins|minutes|m)\b",
+    r"(?:\b(?:within|in|under|less\s+than|below|deliver(?:ed)?\s+in|arrives?\s+in)\s*)(\d{1,3})\s*(?:min|mins|minutes|minute|m)\b"
+    r"|(\d{1,3})\s*(?:min|mins|minutes)\s*(?:ke\s+andar|tak|max)?",
     re.IGNORECASE,
 )
-QTY_PATTERNS = [
-    re.compile(r"\b(?:make\s+it|order|for|want)\s+(two|2)\b", re.IGNORECASE),
-    re.compile(r"\b(?:make\s+it|order|for|want)\s+(three|3)\b", re.IGNORECASE),
-    re.compile(r"\b(?:make\s+it|order|for|want)\s+(four|4)\b", re.IGNORECASE),
-    re.compile(r"\b(?:make\s+it|order|for|want)\s+(five|5)\b", re.IGNORECASE),
-    re.compile(r"\b(?:order|want|need|get)\s+(\d{1,2})\s+\w+", re.IGNORECASE),
-]
-SPICY_HIGH_RE = re.compile(r"\b(spicy|extra\s+spicy|very\s+spicy|hot|teekha|mirchi)\b", re.IGNORECASE)
-SPICY_MILD_RE = re.compile(r"\b(less\s+spicy|mild|not\s+spicy|non[- ]spicy|low\s+spice|kam\s+mirchi)\b", re.IGNORECASE)
-NO_ALLERGEN_RE = re.compile(r"\b(?:no|without|allergic\s+to|avoid|free\s+of)\s+([a-z][a-z\s_-]{2,18})", re.IGNORECASE)
 
-WORD_TO_QTY = {"two": 2, "three": 3, "four": 4, "five": 5}
+# 2. Explicit budget change/increase/set expressions (authorizes raising an existing cart cap)
+BUDGET_CHANGE_RE = re.compile(
+    r"(?:increase|raise|bump|update|change|set|make|allow|extend)\s+(?:my\s+|the\s+)?(?:max(?:imum)?\s+)?budget\s+(?:to|up\s+to)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})",
+    re.IGNORECASE,
+)
+
+# 3. Prefix budget expressions ("under ₹300", "within 300", "below 1500", "max ₹400", "budget of 350")
+BUDGET_PREFIX_RE = re.compile(
+    r"(?:\b(?:under|below|within|max(?:imum)?|budget(?:\s+of)?|up\s*to|less\s+than|not\s+more\s+than|keep\s+(?:everything\s+|it\s+)?under)\s*)(?:₹|rs\.?|inr)?\s*(\d{2,6})\b",
+    re.IGNORECASE,
+)
+
+# 4. Postfix Hindi/Hinglish & currency budget expressions ("₹300 ke andar", "300 tak", "500 se kam", "₹400 max")
+BUDGET_POSTFIX_RE = re.compile(
+    r"(?:₹|rs\.?|inr)?\s*(\d{2,6})\s*(?:₹|rs\.?|inr|rupees?)?\s*(?:ke\s+andar|se\s+kam|tak|or\s+less|max)\b",
+    re.IGNORECASE,
+)
+
+# 5. Standalone "₹2000" with monetary cue
+BUDGET_CURRENCY_RE = re.compile(
+    r"(?:₹|rs\.?\s*|inr\s*)(\d{2,6})\b",
+    re.IGNORECASE,
+)
+
+# Per-person modifier ("under ₹300 per person", "₹300 each", "₹300 pp")
+PER_PERSON_RE = re.compile(r"\b(?:per\s+person|per\s+head|each|a\s+head|pp)\b", re.IGNORECASE)
+
+# Indian/international comma-separated numbers ("2,000" -> "2000", "1,25,000" -> "125000")
+COMMA_NUMBER_RE = re.compile(r"\b(\d{1,3}(?:,\d{2,3})+)\b")
+
+QTY_PATTERNS = [
+    re.compile(r"\b(?:make\s+it|order|for|want|need|get)\s+(two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b(?!\s*(?:min|mins|minutes|rs|rupees|inr|₹))", re.IGNORECASE),
+    re.compile(r"\b(\d{1,2})\s+(?:plates?|bowls?|biryanis?|orders?|items?|dishes?|servings?|boxes?)\b", re.IGNORECASE),
+]
+SPICY_HIGH_RE = re.compile(r"\b(spicy|extra\s+spicy|very\s+spicy|super\s+spicy|hot|teekha|mirchi)\b", re.IGNORECASE)
+SPICY_MILD_RE = re.compile(r"\b(less\s+spicy|mild|not\s+spicy|non[- ]spicy|low\s+spice|no\s+spice|kam\s+mirchi)\b", re.IGNORECASE)
+NO_ALLERGEN_RE = re.compile(
+    r"\b(?:no|without|allergic\s+to|avoid|free\s+of|bilkul\s+nahi|exclude)\s+([a-z][a-z\s,_-]{2,32})",
+    re.IGNORECASE,
+)
+NONVEG_RE = re.compile(r"\bnon[- ]?veg(?:etarian)?\b", re.IGNORECASE)
+VEG_RE = re.compile(r"\b(?:pure\s+)?veg(?:etarian)?\b", re.IGNORECASE)
+JAIN_RE = re.compile(r"\bjain\b", re.IGNORECASE)
+
+WORD_TO_QTY = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
 
 
 def _extract_qty(text: str) -> int | None:
-    for idx, pat in enumerate(QTY_PATTERNS):
+    for pat in QTY_PATTERNS:
         m = pat.search(text)
         if m:
             raw = m.group(1).lower()
@@ -50,28 +93,66 @@ def _extract_qty(text: str) -> int | None:
 
 
 def extract_constraints_from_message(text: str) -> dict[str, Any]:
-    """Parse explicit conversational preference updates (never loosens locked diet/allergens)."""
+    """Parse explicit conversational preference updates accurately (time vs currency, non-veg vs veg, Hinglish).
+
+    Never loosens profile-locked diet or allergens.
+    """
     updates: dict[str, Any] = {}
-    if not text:
+    if not text or not text.strip():
         return updates
 
-    m_budget = BUDGET_PATTERN.search(text)
-    if m_budget:
-        val = int(m_budget.group(1))
-        if val >= 20:
-            updates["max_budget"] = val
-            updates["budget_is_hard"] = True
+    # Step 0: Normalize comma-separated currency numbers ("₹2,000" -> "₹2000", "₹1,500" -> "₹1500")
+    normalized_text = COMMA_NUMBER_RE.sub(lambda m: m.group(1).replace(",", ""), text)
 
-    m_eta = ETA_PATTERN.search(text)
+    # Step 1: Parse ETA/time expressions FIRST and mask them so digits like "30" in
+    # "within 30 minutes" are NEVER misinterpreted as ₹30 budget!
+    masked = normalized_text
+    m_eta = ETA_PATTERN.search(masked)
     if m_eta:
-        val = int(m_eta.group(1))
-        if 5 <= val <= 180:
-            updates["max_eta"] = val
+        raw_eta = m_eta.group(1) or m_eta.group(2)
+        if raw_eta:
+            eta_val = int(raw_eta)
+            if 5 <= eta_val <= 180:
+                updates["max_eta"] = eta_val
+        masked = ETA_PATTERN.sub(" ", masked)
 
-    qty = _extract_qty(text)
+    # Step 2: Quantity (parse before per-person budget calculation!)
+    qty = _extract_qty(masked)
     if qty is not None:
         updates["target_quantity"] = qty
 
+    # Step 3: Budget extraction on time-masked, comma-normalized text
+    is_per_person = bool(PER_PERSON_RE.search(masked))
+    raw_budget: int | None = None
+    m_change = BUDGET_CHANGE_RE.search(masked)
+    if m_change:
+        val = int(m_change.group(1))
+        if val >= 20:
+            raw_budget = val
+            updates["budget_explicit_change"] = True
+    else:
+        m_pre = BUDGET_PREFIX_RE.search(masked)
+        m_post = BUDGET_POSTFIX_RE.search(masked)
+        m_cur = (
+            BUDGET_CURRENCY_RE.search(masked)
+            if any(k in masked.lower() for k in ("under", "below", "within", "andar", "budget", "tak"))
+            else None
+        )
+        chosen = m_pre or m_post or m_cur
+        if chosen:
+            val = int(chosen.group(1))
+            if val >= 20:
+                raw_budget = val
+
+    if raw_budget is not None:
+        if is_per_person:
+            updates["budget_per_person"] = raw_budget
+            updates["max_budget"] = raw_budget * qty if qty is not None else raw_budget
+        else:
+            updates["max_budget"] = raw_budget
+        updates["budget_is_hard"] = True
+
+    # Step 4: Spice preference (check mild/not-spicy BEFORE spicy!)
     if SPICY_MILD_RE.search(text):
         updates["spice_preference"] = "mild"
         updates["min_spice"] = None
@@ -79,20 +160,27 @@ def extract_constraints_from_message(text: str) -> dict[str, Any]:
         updates["spice_preference"] = "high"
         updates["min_spice"] = 4
 
-    lower = text.lower()
-    if "jain" in lower:
+    # Step 5: Diet preference — MUST check jain / non-veg BEFORE veg so "non-veg" NEVER matches "veg"!
+    if JAIN_RE.search(text):
         updates["extra_diet"] = "jain"
-    elif "vegetarian" in lower or re.search(r"\bveg\b", lower):
+    elif NONVEG_RE.search(text):
+        # User mentioned non-veg; record preference hint without ever loosening profile diet!
+        updates["requested_nonveg"] = True
+    elif VEG_RE.search(text):
         updates["extra_diet"] = "veg"
 
-    # Extract recognized allergens from "no peanuts / allergic to dairy / without soy"
+    # Step 6: Allergens ("no peanuts and dairy", "without soy", "allergic to shellfish")
     found_allergens: set[str] = set()
     for m in NO_ALLERGEN_RE.finditer(text):
         phrase = m.group(1).strip().lower()
-        for token in re.split(r"[\s,/]+(?:and\s+|or\s+)?", phrase):
-            tok = token.strip()
+        for token in re.split(r"[\s,/]+", phrase):
+            tok = token.strip(".,!?;:")
             if tok in ALLERGEN_ALIASES:
                 found_allergens.add(ALLERGEN_ALIASES[tok])
+    # Also handle Hindi postfix "<allergen> bilkul nahi / nahi chahiye"
+    for alias, canon in ALLERGEN_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\s+(?:bilkul\s+)?nahi\b", text, re.IGNORECASE):
+            found_allergens.add(canon)
     if found_allergens:
         updates["extra_allergens"] = sorted(found_allergens)
 
@@ -105,17 +193,17 @@ def merge_session_constraints(
     session: ChatSession,
     updates: dict[str, Any],
 ) -> list[str]:
-    """Merge new conversational updates onto ChatSession.session_constraints.
-
-    Returns the list of constraint keys that changed (for UI highlight pulses!).
-    """
+    """Merge conversational updates, syncing hard budget onto Cart.max_total_cap as SINGLE SOURCE OF TRUTH."""
     current = dict(session.session_constraints or {})
     changed: list[str] = []
 
     if updates.get("max_budget") is not None:
         new_b = int(updates["max_budget"])
-        if current.get("max_budget") != new_b:
-            current["max_budget"] = new_b
+        allow_inc = bool(updates.get("budget_explicit_change", False))
+        # SINGLE SOURCE OF TRUTH: write authoritative hard cap onto cart.max_total_cap!
+        applied_cap = set_cart_budget_cap(db, user, new_b, allow_increase=allow_inc)
+        if current.get("max_budget") != applied_cap:
+            current["max_budget"] = applied_cap
             current["budget_is_hard"] = True
             changed.append("max_budget")
 
@@ -174,16 +262,13 @@ def build_constraints_snapshot(
     *,
     recently_changed: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Compute the live Constraint Tracker payload including real DB feasibility & conflicts."""
+    """Compute live Constraint Tracker state reading authoritative hard budget from Cart.max_total_cap."""
     cart = get_or_create_cart(db, user)
     sc = dict((session.session_constraints if session else None) or {})
     eff_diet, eff_allergens = get_effective_restrictions(user, cart)
 
-    # Explicit hard cap (conversation or cart.max_total_cap) vs soft profile default
+    # SINGLE SOURCE OF TRUTH: cart.max_total_cap is authoritative hard budget for active order
     hard_cap = cart.max_total_cap
-    if sc.get("max_budget") is not None:
-        hard_cap = min(hard_cap, int(sc["max_budget"])) if hard_cap is not None else int(sc["max_budget"])
-
     max_budget = hard_cap if hard_cap is not None else user.budget
     budget_is_hard = hard_cap is not None
 
@@ -193,7 +278,6 @@ def build_constraints_snapshot(
     qty = int(sc.get("target_quantity") or max(1, sum(ci.quantity for ci in cart.items)) or 1)
     cuisine = sc.get("cuisine")
 
-    # Live DB feasibility check!
     conflict: dict[str, Any] | None = None
     match_res = get_explainable_recommendations(
         db,
@@ -208,7 +292,6 @@ def build_constraints_snapshot(
     feasible_count = match_res["total_candidates"]
 
     if feasible_count == 0 and (hard_cap is not None or max_eta is not None or min_spice is not None or cuisine or qty > 1):
-        # Diagnose the closest single-constraint relaxation so Genie offers useful alternatives
         suggestions: list[str] = []
         if hard_cap is not None:
             relaxed_b = get_explainable_recommendations(

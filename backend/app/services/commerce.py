@@ -6,6 +6,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
@@ -29,25 +30,39 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def get_or_create_cart(db: Session, user: User) -> Cart:
-    cart = db.scalar(
+def _query_user_cart(db: Session, user_id: str) -> Cart | None:
+    return db.scalar(
         select(Cart)
         .options(joinedload(Cart.items).joinedload(CartItem.dish), joinedload(Cart.restaurant))
         .execution_options(populate_existing=True)
-        .where(Cart.user_id == user.id)
+        .where(Cart.user_id == user_id)
     )
+
+
+def get_or_create_cart(db: Session, user: User) -> Cart:
+    """Concurrency-safe cart lookup/creation (handles simultaneous first-login requests)."""
+    cart = _query_user_cart(db, user.id)
     if cart is None:
-        cart = Cart(user_id=user.id, session_allergens=[], session_diet=None, max_total_cap=None)
-        db.add(cart)
-        db.commit()
-        cart = db.scalar(
-            select(Cart)
-            .options(joinedload(Cart.items).joinedload(CartItem.dish), joinedload(Cart.restaurant))
-            .execution_options(populate_existing=True)
-            .where(Cart.user_id == user.id)
-        )
+        try:
+            db.add(Cart(user_id=user.id, session_allergens=[], session_diet=None, max_total_cap=None))
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        cart = _query_user_cart(db, user.id)
     assert cart is not None
     return cart
+
+
+def set_cart_budget_cap(db: Session, user: User, max_total: int, *, allow_increase: bool = False) -> int:
+    """Single source of truth for the active order's hard budget cap (cart.max_total_cap)."""
+    cart = get_or_create_cart(db, user)
+    new_cap = int(max_total)
+    if new_cap <= 0:
+        raise AppError("INVALID_BUDGET", "Budget cap must be positive.", http_status=400)
+    if cart.max_total_cap is None or allow_increase or new_cap < cart.max_total_cap:
+        cart.max_total_cap = new_cap
+        db.commit()
+    return cart.max_total_cap
 
 
 def get_effective_restrictions(
@@ -94,13 +109,23 @@ def persist_session_restrictions(
     return get_effective_restrictions(user, cart)
 
 
-def _compute_cart_hash(restaurant_id: str | None, items: list[CartItem]) -> str:
+def _compute_cart_hash(
+    restaurant_id: str | None,
+    items: list[CartItem],
+    delivery_address: str,
+    delivery_city: str,
+) -> str:
+    """Bind confirmation fingerprint to restaurant, items, prices, total, AND delivery address/city."""
+    total = sum(ci.dish.price * ci.quantity for ci in items)
     payload = {
         "restaurant_id": restaurant_id or "",
         "items": sorted(
             [(ci.dish_id, ci.quantity, ci.dish.price) for ci in items],
             key=lambda x: x[0],
         ),
+        "total": total,
+        "delivery_address": (delivery_address or "").strip(),
+        "delivery_city": (delivery_city or "").strip(),
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -556,7 +581,7 @@ def preview_order(
     payload = _build_cart_payload(db, user, cart)
     total = payload["total"]
 
-    cart_hash = _compute_cart_hash(restaurant.id, cart.items)
+    cart_hash = _compute_cart_hash(restaurant.id, cart.items, user.address, user.city)
     settings = get_settings()
     now = datetime.now(timezone.utc)
     high_value = total > settings.high_value_threshold
@@ -721,7 +746,7 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
                 http_status=400,
             )
 
-    current_hash = _compute_cart_hash(restaurant.id, cart.items)
+    current_hash = _compute_cart_hash(restaurant.id, cart.items, user.address, user.city)
     current_total = sum(ci.dish.price * ci.quantity for ci in cart.items)
     if cart.max_total_cap is not None and current_total > cart.max_total_cap:
         raise AppError(
@@ -733,8 +758,8 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
     if current_hash != conf.cart_hash or current_total != conf.total:
         raise AppError(
             code="CART_CHANGED",
-            message="Your cart changed after preview_order was called.",
-            suggestion="Call preview_order again to confirm the updated cart.",
+            message="Your cart or delivery address changed after preview_order was called.",
+            suggestion="Call preview_order again to confirm the updated order details.",
             http_status=409,
         )
 
@@ -801,11 +826,21 @@ def place_order(db: Session, user: User, *, confirmation_id: str) -> dict:
             )
         )
 
+    # If this cart originated from a group order, atomically mark the group PLACED!
+    if cart.source_group_id:
+        from app.models import GroupOrder
+
+        group = db.get(GroupOrder, cart.source_group_id)
+        if group:
+            group.status = "PLACED"
+            group.placed_order_id = order.id
+
     # Clear cart items while preserving session allergens/diet for continued safety
     for ci in list(cart.items):
         db.delete(ci)
     cart.restaurant_id = None
     cart.max_total_cap = None
+    cart.source_group_id = None
     db.commit()
 
     return serialize_order(db, order)

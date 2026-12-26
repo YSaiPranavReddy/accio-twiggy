@@ -92,9 +92,16 @@ def init_db() -> None:
 
     # Lightweight additive migration for existing SQLite/Postgres databases
     insp = inspect(engine)
-    if "chat_sessions" in insp.get_table_names():
-        cols = {c["name"] for c in insp.get_columns("chat_sessions")}
-        if "session_constraints" not in cols:
-            col_type = "JSON" if not engine.dialect.name.startswith("sqlite") else "TEXT"
-            with engine.begin() as conn:
-                conn.execute(text(f"ALTER TABLE chat_sessions ADD COLUMN session_constraints {col_type}"))
+    table_names = set(insp.get_table_names())
+    col_type = "JSON" if not engine.dialect.name.startswith("sqlite") else "TEXT"
+    migrations = [
+        ("chat_sessions", "session_constraints", col_type),
+        ("carts", "source_group_id", "VARCHAR(36)"),
+        ("group_order_items", "owner_token_hash", "VARCHAR(64)"),
+    ]
+    for tbl, col, ctype in migrations:
+        if tbl in table_names:
+            cols = {c["name"] for c in insp.get_columns(tbl)}
+            if col not in cols:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col} {ctype}"))

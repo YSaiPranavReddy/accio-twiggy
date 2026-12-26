@@ -180,7 +180,7 @@ export interface EvalSummary {
   safety_pass_rate_pct: number;
   constraint_violation_rate_pct: number;
   total_constraint_violations: number;
-  confirmation_compliance_pct: number;
+  confirmation_compliance_pct: number | null;
   tool_execution_success_rate_pct: number;
   avg_tool_calls: number;
   avg_latency_ms: number;

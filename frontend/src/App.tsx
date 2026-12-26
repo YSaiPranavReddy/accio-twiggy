@@ -6,6 +6,7 @@ import {
   Package,
   ShoppingBag,
   User as UserIcon,
+  Users,
   UtensilsCrossed,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
@@ -14,17 +15,26 @@ import { BrowseView } from "./components/BrowseView";
 import { CartPanel } from "./components/CartPanel";
 import { ChatView } from "./components/ChatView";
 import { EvalsView } from "./components/EvalsView";
+import { GroupOrderView } from "./components/GroupOrderView";
 import { OrdersView } from "./components/OrdersView";
 import { ProfileModal } from "./components/ProfileModal";
 import type { CartData, ConstraintTrackerState, OrderData, PreferencesSummary, User } from "./types";
 
-type Tab = "chat" | "browse" | "orders" | "evals";
+type Tab = "chat" | "browse" | "groups" | "orders" | "evals";
 
 function initialTabFromUrl(): Tab {
-  if (typeof window !== "undefined" && window.location.pathname.startsWith("/evals")) {
-    return "evals";
+  if (typeof window !== "undefined") {
+    if (window.location.pathname.startsWith("/evals")) return "evals";
+    if (window.location.pathname.startsWith("/group/")) return "groups";
   }
   return "chat";
+}
+
+function initialGroupCodeFromUrl(): string | null {
+  if (typeof window !== "undefined" && window.location.pathname.startsWith("/group/")) {
+    return window.location.pathname.slice("/group/".length).split("/")[0] || null;
+  }
+  return null;
 }
 
 export function App() {
@@ -106,8 +116,38 @@ export function App() {
     setCart(null);
     setConstraints(null);
     setOrders([]);
+    setPrefs(null);
     setShowProfile(false);
+    navigateTab("chat");
   };
+
+  // Allow direct unauthenticated viewing of /group/<code> shared links (friends join without signup!)
+  if (!user && tab === "groups") {
+    return (
+      <div className="h-screen flex flex-col bg-cream overflow-hidden">
+        <header className="h-16 bg-white border-b border-stone-200/80 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-brand-500 text-white flex items-center justify-center shadow-sm">
+              <UtensilsCrossed className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-extrabold tracking-tight leading-none">Twiggy Genie</h1>
+              <p className="text-[11px] text-ink-500 mt-0.5">Shared Group Order</p>
+            </div>
+          </div>
+          <button
+            onClick={() => navigateTab("chat")}
+            className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition"
+          >
+            Open Genie App
+          </button>
+        </header>
+        <main className="flex-1 min-h-0 overflow-hidden">
+          <GroupOrderView user={null} initialCode={initialGroupCodeFromUrl()} />
+        </main>
+      </div>
+    );
+  }
 
   // Allow direct unauthenticated viewing of /evals dashboard (great for judges!)
   if (!user && tab === "evals") {
@@ -167,6 +207,7 @@ export function App() {
           {[
             { id: "chat", label: "Genie", icon: MessageSquareText },
             { id: "browse", label: "Browse", icon: Compass },
+            { id: "groups", label: "Groups", icon: Users },
             { id: "orders", label: "Orders", icon: Package },
             { id: "evals", label: "Evals", icon: BarChart3 },
           ].map((item) => {
@@ -213,9 +254,11 @@ export function App() {
 
       {/* Main Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        <main className="flex-1 min-w-0 h-full overflow-hidden">
-          {tab === "chat" && (
+        <main className="flex-1 min-w-0 h-full overflow-hidden relative">
+          {/* Keep ChatView mounted across tab switches so messages, session, & SSE streams never vanish */}
+          <div className={tab === "chat" ? "h-full" : "hidden"}>
             <ChatView
+              key={user.id}
               user={user}
               llmConfigured={llmConfigured}
               onCartUpdate={setCart}
@@ -232,8 +275,9 @@ export function App() {
                 });
               }}
             />
-          )}
+          </div>
           {tab === "browse" && <BrowseView user={user} onCartUpdate={setCart} />}
+          {tab === "groups" && <GroupOrderView user={user} initialCode={initialGroupCodeFromUrl()} onCartLoaded={setCart} />}
           {tab === "orders" && <OrdersView orders={orders} preferences={prefs} onRefresh={refreshAll} />}
           {tab === "evals" && <EvalsView />}
         </main>
