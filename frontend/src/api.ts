@@ -331,10 +331,33 @@ export const api = {
       body: JSON.stringify({ scenario, idempotency_key }),
     }),
 
-  runStudioChaos: (scenario: any, event: string, idempotency_key?: string, signal?: AbortSignal) =>
+  runStudioLiveStream: async (
+    scenario: any,
+    idempotency_key: string,
+    handlers: SSEHandlers,
+  ): Promise<void> => {
+    const token = getStoredToken();
+    const resp = await fetch(`${API_BASE}/api/trust-studio/run-stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ scenario, idempotency_key }),
+    });
+    await readSSEStream(resp, handlers, Boolean(token));
+  },
+
+  runStudioChaos: (
+    scenario: any,
+    event: string,
+    idempotency_key?: string,
+    use_compatible_fixture = false,
+    signal?: AbortSignal,
+  ) =>
     request<any>("/api/trust-studio/chaos", {
       method: "POST",
-      body: JSON.stringify({ scenario, event, idempotency_key }),
+      body: JSON.stringify({ scenario, event, idempotency_key, use_compatible_fixture }),
       signal,
     }),
 

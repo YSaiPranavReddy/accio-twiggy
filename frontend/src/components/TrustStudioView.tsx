@@ -5,6 +5,7 @@ import {
   Copy,
   FlaskConical,
   GitCompare,
+  Lock,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -38,40 +39,61 @@ const CHAOS_LABELS: Record<string, string> = {
   cart_changed_after_preview: "Cart changes after preview",
 };
 
-export const TrustStudioView: React.FC = () => {
-  const [subTab, setSubTab] = useState<"builder" | "whatif" | "chaos">("builder");
+interface Props {
+  isAuthenticated?: boolean;
+  onQuickDemo?: () => Promise<void> | void;
+}
+
+export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQuickDemo }) => {
+  const [subTab, setSubTab] = useState<"builder" | "chaos" | "whatif">("builder");
   const [meta, setMeta] = useState<any | null>(null);
   const [scenario, setScenario] = useState<any>(DEFAULT_SCENARIO);
   const [promptPreview, setPromptPreview] = useState<string>("");
   const [showPrompt, setShowPrompt] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
 
   // Builder state
   const [refResult, setRefResult] = useState<any | null>(null);
   const [liveResult, setLiveResult] = useState<any | null>(null);
+  const [progressSteps, setProgressSteps] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // What-If state
-  const [baseline, setBaseline] = useState<any>(DEFAULT_SCENARIO);
-  const [modified, setModified] = useState<any>({ ...DEFAULT_SCENARIO, budget_inr: 280 });
+  // What-If state (always stays synced whenever a new baseline is established!)
+  const [baseline, setBaseline] = useState<any>({ ...DEFAULT_SCENARIO });
+  const [modified, setModified] = useState<any>({ ...DEFAULT_SCENARIO });
   const [compareData, setCompareData] = useState<any | null>(null);
   const [comparing, setComparing] = useState(false);
   const compareAbort = useRef<AbortController | null>(null);
 
   // Chaos state
   const [chaosEvent, setChaosEvent] = useState<string>("gemini_unavailable");
+  const [useCompatibleFixture, setUseCompatibleFixture] = useState(false);
   const [chaosResult, setChaosResult] = useState<any | null>(null);
   const [suiteResults, setSuiteResults] = useState<any[]>([]);
   const [suiteRunning, setSuiteRunning] = useState(false);
   const suiteCancelRef = useRef(false);
 
-  // Active receipt
-  const [activeReceipt, setActiveReceipt] = useState<any | null>(null);
+  // Logical idempotency key per explicit execution (reused on retry of same scenario)
+  const pendingRunKeyRef = useRef<string | null>(null);
+
+  // Per-mode receipts so switching tabs never displays a stale receipt from another mode
+  const [builderReceipt, setBuilderReceipt] = useState<any | null>(null);
+  const [whatIfReceipt, setWhatIfReceipt] = useState<any | null>(null);
+  const [chaosReceipt, setChaosReceipt] = useState<any | null>(null);
+  const activeReceipt =
+    subTab === "builder" ? builderReceipt : subTab === "chaos" ? chaosReceipt : whatIfReceipt;
 
   useEffect(() => {
     api.getStudioMetadata().then(setMeta).catch(() => {});
   }, []);
+
+  const syncBaseline = (next: any) => {
+    setBaseline({ ...next });
+    setModified({ ...next });
+    setCompareData(null);
+  };
 
   // Debounced What-If compare (300ms + cancel superseded requests)
   useEffect(() => {
@@ -92,17 +114,31 @@ export const TrustStudioView: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [subTab, baseline, modified]);
 
+  const handleStartQuickDemo = async () => {
+    if (!onQuickDemo) return;
+    setDemoLoading(true);
+    setError(null);
+    try {
+      await onQuickDemo();
+    } catch (e: any) {
+      setError(e.message || "Could not start demo session.");
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
   const handleTryExample = async () => {
     setError(null);
     setBusy(true);
     try {
       const res = await api.getStudioExample();
       setScenario(res.scenario);
-      setBaseline(res.scenario);
-      setModified({ ...res.scenario, budget_inr: Math.max(80, res.scenario.budget_inr - 100) });
+      syncBaseline(res.scenario);
       setRefResult(res.reference);
       setPromptPreview(res.prompt);
       setLiveResult(null);
+      setBuilderReceipt(null);
+      pendingRunKeyRef.current = null;
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -116,11 +152,12 @@ export const TrustStudioView: React.FC = () => {
     try {
       const res = await api.randomizeStudioScenario();
       setScenario(res.scenario);
-      setBaseline(res.scenario);
-      setModified(res.scenario);
+      syncBaseline(res.scenario);
       setRefResult(res.reference);
       setPromptPreview(res.prompt);
       setLiveResult(null);
+      setBuilderReceipt(null);
+      pendingRunKeyRef.current = null;
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -146,8 +183,8 @@ export const TrustStudioView: React.FC = () => {
       const res = await api.checkStudioReference(scenario);
       setRefResult(res.reference);
       setPromptPreview(res.prompt);
-      setBaseline(scenario);
-      setActiveReceipt(res.receipt);
+      syncBaseline(scenario);
+      setBuilderReceipt(res.receipt);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -159,13 +196,37 @@ export const TrustStudioView: React.FC = () => {
     const target = customScenario || scenario;
     setError(null);
     setBusy(true);
+    setProgressSteps(["Starting isolated sandbox run..."]);
+    const idemKey =
+      pendingRunKeyRef.current ||
+      `studio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    pendingRunKeyRef.current = idemKey;
+
     try {
-      const res = await api.runStudioLive(target, `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-      setRefResult(res.reference);
-      setLiveResult(res);
-      setBaseline(target);
-      setActiveReceipt(res.receipt);
-      setPromptPreview(res.prompt);
+      let finalPayload: any = null;
+      await api.runStudioLiveStream(target, idemKey, {
+        onEvent: (evName, data) => {
+          if (evName === "progress" && data?.message) {
+            setProgressSteps((prev) => [...prev, data.message]);
+          } else if (evName === "result") {
+            finalPayload = data;
+          } else if (evName === "error") {
+            throw new Error(data?.message || "Sandbox execution failed.");
+          }
+        },
+      });
+      if (finalPayload) {
+        setRefResult(finalPayload.reference);
+        setLiveResult(finalPayload);
+        syncBaseline(target);
+        if (customScenario) {
+          setWhatIfReceipt(finalPayload.receipt);
+        } else {
+          setBuilderReceipt(finalPayload.receipt);
+        }
+        setPromptPreview(finalPayload.prompt);
+        pendingRunKeyRef.current = null;
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -176,10 +237,11 @@ export const TrustStudioView: React.FC = () => {
   const handleRunChaos = async (evName: string) => {
     setError(null);
     setBusy(true);
+    const key = `chaos-${evName}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     try {
-      const res = await api.runStudioChaos(scenario, evName);
+      const res = await api.runStudioChaos(scenario, evName, key, useCompatibleFixture);
       setChaosResult(res);
-      setActiveReceipt(res.receipt);
+      setChaosReceipt(res.receipt);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -195,13 +257,25 @@ export const TrustStudioView: React.FC = () => {
     setError(null);
     for (const ev of events) {
       if (suiteCancelRef.current) break;
+      const key = `suite-${ev}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       try {
-        const res = await api.runStudioChaos(scenario, ev);
+        const res = await api.runStudioChaos(scenario, ev, key, useCompatibleFixture);
         setSuiteResults((prev) => [...prev, res]);
         setChaosResult(res);
-        setActiveReceipt(res.receipt);
+        setChaosReceipt(res.receipt);
       } catch (e: any) {
-        setSuiteResults((prev) => [...prev, { chaos: { event: ev, fault_injection_verdict: "failed", recovery_route_verdict: "failed", task_correctness_verdict: "failed" }, error: e.message }]);
+        setSuiteResults((prev) => [
+          ...prev,
+          {
+            chaos: {
+              event: ev,
+              fault_injection_verdict: "failed",
+              recovery_route_verdict: "failed",
+              task_correctness_verdict: "failed",
+            },
+            error: e.message,
+          },
+        ]);
       }
     }
     setSuiteRunning(false);
@@ -213,115 +287,84 @@ export const TrustStudioView: React.FC = () => {
   };
 
   const verdictBadge = (v: string) => {
-    const ok = v === "passed" || v === "not_applicable";
+    const low = (v || "").toLowerCase();
+    const cls =
+      low === "passed" || low === "not_applicable"
+        ? "bg-forest-50 text-forest-800 border-forest-200"
+        : low === "degraded"
+          ? "bg-gold-50 text-gold-800 border-gold-300"
+          : low === "not_reached" || low === "branch_not_reached"
+            ? "bg-silver-100 text-silver-700 border-silver-300"
+            : "bg-[#faf0f0] text-[#8c2d2d] border-[#e3c3c3]";
     return (
-      <span
-        className={`text-[9.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-          ok
-            ? "bg-forest-50 text-forest-800 border-forest-200"
-            : v === "branch_not_reached"
-              ? "bg-gold-50 text-gold-800 border-gold-300"
-              : "bg-[#faf0f0] text-[#8c2d2d] border-[#e3c3c3]"
-        }`}
-      >
+      <span className={`text-[9.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${cls}`}>
         {String(v || "—").replace(/_/g, " ")}
       </span>
     );
   };
 
+  const cityRestaurants = (meta?.restaurants || []).filter((r: any) => r.city === scenario.city);
+  const isCheckoutChaos =
+    chaosEvent === "kitchen_closed_after_preview" || chaosEvent === "cart_changed_after_preview";
+
+  const modeTabs: Array<{ id: "builder" | "chaos" | "whatif"; label: string; icon: React.FC<{ className?: string }> }> = [
+    { id: "builder", label: "Scenario Builder", icon: FlaskConical },
+    { id: "chaos", label: "Chaos Mode", icon: ShieldAlert },
+    { id: "whatif", label: "What-If Simulator", icon: GitCompare },
+  ];
+
   return (
     <div className="space-y-5">
-      {/* Persistent Sandbox Banner */}
-      <div className="rounded-xl bg-forest-950 border border-gold-400/50 text-gold-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="inline-flex items-center gap-2 font-bold">
-          <ShieldCheck className="w-4 h-4 text-gold-300 shrink-0" />
+      {/* Clean minimal underline mode navigation + simple Sandbox tag */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-silver-200/90">
+        <div className="flex items-center gap-6">
+          {modeTabs.map((t) => {
+            const Icon = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`relative pb-3 inline-flex items-center gap-2 text-xs font-bold tracking-wide transition ${
+                  active ? "text-forest-950" : "text-silver-500 hover:text-forest-800"
+                }`}
+              >
+                <Icon className={`w-3.5 h-3.5 ${active ? "text-gold-600" : "text-silver-400"}`} />
+                <span>{t.label}</span>
+                {active && (
+                  <span className="absolute left-0 right-0 -bottom-[1px] h-[2px] bg-gradient-to-r from-forest-900 via-gold-500 to-forest-800 rounded-full animate-fade-up" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <span className="pb-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-forest-800">
+          <ShieldCheck className="w-3.5 h-3.5 text-gold-600 shrink-0" />
           Sandbox · No real order
         </span>
-        <span className="text-[11px] text-silver-300">
-          Runs against an isolated disposable catalog database. Your personal cart, profile, and orders are never modified.
-          {meta?.catalog_revision ? ` · ${meta.catalog_revision}` : ""}
-        </span>
       </div>
 
-      {/* Persistent Scenario Summary Strip */}
-      <div className="rounded-2xl bg-[#fdfcf9] border border-silver-200 px-4 py-3 shadow-soft flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-forest-950 tabular-nums">
-          <span className="font-bold text-gold-700 uppercase tracking-wider text-[10px]">Active Scenario</span>
-          <span className="px-2 py-0.5 rounded-full bg-forest-50 border border-forest-200 font-semibold">{scenario.city}</span>
-          <span className="px-2 py-0.5 rounded-full bg-forest-50 border border-forest-200 font-semibold capitalize">{scenario.diet}</span>
-          {scenario.allergens?.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-gold-50 border border-gold-300 font-semibold">
-              No {scenario.allergens.join(", ")}
-            </span>
-          )}
-          <span className="px-2 py-0.5 rounded-full bg-white border border-silver-200 font-semibold">
-            ₹{scenario.budget_inr} · ≤{scenario.max_eta_minutes}m · {scenario.portions}× dish
+      {/* Auth-aware CTA for unauthenticated public /lab/trust visitors */}
+      {!isAuthenticated && (
+        <div className="rounded-xl bg-gold-50 border border-gold-300/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-forest-950">
+          <span className="inline-flex items-center gap-2 font-medium">
+            <Lock className="w-4 h-4 text-gold-700 shrink-0" />
+            Start a temporary demo session to execute live scenarios and resilience tests.
           </span>
-        </div>
-        <span className="text-[9.5px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-forest-50 border border-forest-200 text-forest-800">
-          {subTab === "whatif" ? "Simulated" : "Live · Simulated"}
-        </span>
-      </div>
-
-      {/* Selectable Mode Cards (avoids stacking two identical tab bars!) */}
-      <div className="grid sm:grid-cols-3 gap-3">
-        {[
-          {
-            id: "builder",
-            label: "Scenario Builder",
-            desc: "Build from real menu data & run live",
-            badge: "Live",
-            badgeCls: "bg-forest-50 text-forest-800 border-forest-200",
-            icon: FlaskConical,
-          },
-          {
-            id: "whatif",
-            label: "What-If Simulator",
-            desc: "Compare limits with 0 LLM calls",
-            badge: "Simulated",
-            badgeCls: "bg-gold-50 text-gold-800 border-gold-300",
-            icon: GitCompare,
-          },
-          {
-            id: "chaos",
-            label: "Chaos Mode",
-            desc: "Inject isolated faults & verify recovery",
-            badge: "Simulated",
-            badgeCls: "bg-[#faf0f0] text-[#8c2d2d] border-[#e3c3c3]",
-            icon: ShieldAlert,
-          },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = subTab === t.id;
-          return (
+          {onQuickDemo && (
             <button
-              key={t.id}
               type="button"
-              onClick={() => setSubTab(t.id as any)}
-              className={`rounded-2xl p-3.5 text-left border transition flex flex-col gap-1.5 ${
-                active
-                  ? "bg-forest-950 border-gold-400 text-[#f5f4f0] shadow-glow"
-                  : "bg-[#fdfcf9] border-silver-200 hover:border-gold-400 text-forest-950 shadow-soft"
-              }`}
+              onClick={handleStartQuickDemo}
+              disabled={demoLoading}
+              className="px-4 py-2 rounded-full bg-forest-900 hover:bg-forest-800 border border-gold-400/60 text-gold-200 text-[11px] font-bold tracking-wide transition shrink-0"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-xs font-bold">
-                  <Icon className={`w-4 h-4 ${active ? "text-gold-300" : "text-gold-600"}`} />
-                  {t.label}
-                </span>
-                <span
-                  className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                    active ? "bg-gold-400/20 border-gold-300/50 text-gold-200" : t.badgeCls
-                  }`}
-                >
-                  {t.badge}
-                </span>
-              </div>
-              <p className={`text-[11px] leading-snug ${active ? "text-silver-300" : "text-silver-500"}`}>{t.desc}</p>
+              {demoLoading ? "Starting..." : "Start Quick Demo"}
             </button>
-          );
-        })}
-      </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl bg-[#faf0f0] border border-[#e3c3c3] text-[#7b2626] text-xs px-4 py-2.5 font-medium">
@@ -357,9 +400,12 @@ export const TrustStudioView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        setScenario(DEFAULT_SCENARIO);
+                        setScenario({ ...DEFAULT_SCENARIO });
+                        syncBaseline(DEFAULT_SCENARIO);
                         setRefResult(null);
                         setLiveResult(null);
+                        setBuilderReceipt(null);
+                        pendingRunKeyRef.current = null;
                       }}
                       className="px-2.5 py-1 rounded-lg border border-silver-200 bg-white text-[10.5px] font-semibold text-silver-600 hover:text-forest-900"
                     >
@@ -373,7 +419,12 @@ export const TrustStudioView: React.FC = () => {
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">City</span>
                     <select
                       value={scenario.city}
-                      onChange={(e) => setScenario({ ...scenario, city: e.target.value })}
+                      onChange={(e) => {
+                        const next = { ...scenario, city: e.target.value, restaurant_id: null };
+                        setScenario(next);
+                        setCompareData(null);
+                        pendingRunKeyRef.current = null;
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
                     >
                       {(meta?.cities || ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"]).map((c: string) => (
@@ -385,7 +436,10 @@ export const TrustStudioView: React.FC = () => {
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Diet</span>
                     <select
                       value={scenario.diet}
-                      onChange={(e) => setScenario({ ...scenario, diet: e.target.value })}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, diet: e.target.value });
+                        pendingRunKeyRef.current = null;
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium capitalize"
                     >
                       {(meta?.diets || ["veg", "jain", "eggetarian", "nonveg"]).map((d: string) => (
@@ -397,7 +451,10 @@ export const TrustStudioView: React.FC = () => {
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Cuisine (optional)</span>
                     <select
                       value={scenario.cuisine || ""}
-                      onChange={(e) => setScenario({ ...scenario, cuisine: e.target.value || null })}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, cuisine: e.target.value || null });
+                        pendingRunKeyRef.current = null;
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
                     >
                       <option value="">Any cuisine</option>
@@ -413,7 +470,10 @@ export const TrustStudioView: React.FC = () => {
                       min={10}
                       max={50000}
                       value={scenario.budget_inr}
-                      onChange={(e) => setScenario({ ...scenario, budget_inr: Number(e.target.value) })}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, budget_inr: Number(e.target.value) });
+                        pendingRunKeyRef.current = null;
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium tabular-nums"
                     />
                   </label>
@@ -424,7 +484,10 @@ export const TrustStudioView: React.FC = () => {
                       min={5}
                       max={180}
                       value={scenario.max_eta_minutes}
-                      onChange={(e) => setScenario({ ...scenario, max_eta_minutes: Number(e.target.value) })}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, max_eta_minutes: Number(e.target.value) });
+                        pendingRunKeyRef.current = null;
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium tabular-nums"
                     />
                   </label>
@@ -435,9 +498,46 @@ export const TrustStudioView: React.FC = () => {
                       min={1}
                       max={20}
                       value={scenario.portions}
-                      onChange={(e) => setScenario({ ...scenario, portions: Math.max(1, Number(e.target.value)) })}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, portions: Math.max(1, Number(e.target.value)) });
+                        pendingRunKeyRef.current = null;
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium tabular-nums"
                     />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Min Spice Level</span>
+                    <select
+                      value={scenario.min_spice === null || scenario.min_spice === undefined ? "" : String(scenario.min_spice)}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, min_spice: e.target.value === "" ? null : Number(e.target.value) });
+                        pendingRunKeyRef.current = null;
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
+                    >
+                      <option value="">Any spice</option>
+                      {[0, 1, 2, 3, 4, 5].map((lv) => (
+                        <option key={lv} value={lv}>Level {lv}/5{lv === 4 ? " (Spicy)" : ""}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Restaurant (optional)</span>
+                    <select
+                      value={scenario.restaurant_id || ""}
+                      onChange={(e) => {
+                        setScenario({ ...scenario, restaurant_id: e.target.value || null });
+                        pendingRunKeyRef.current = null;
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
+                    >
+                      <option value="">Any open kitchen in {scenario.city}</option>
+                      {cityRestaurants.map((r: any) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} ({r.cuisine}){r.is_open ? "" : " — Closed"}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                 </div>
 
@@ -450,7 +550,10 @@ export const TrustStudioView: React.FC = () => {
                         <button
                           key={a}
                           type="button"
-                          onClick={() => toggleAllergen(a, scenario, setScenario)}
+                          onClick={() => {
+                            toggleAllergen(a, scenario, setScenario);
+                            pendingRunKeyRef.current = null;
+                          }}
                           className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold border transition capitalize ${
                             active
                               ? "bg-forest-900 border-gold-400 text-gold-200"
@@ -468,8 +571,8 @@ export const TrustStudioView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleRunLive()}
-                    disabled={busy}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 disabled:opacity-50 text-gold-200 text-[11px] font-bold tracking-wider uppercase transition"
+                    disabled={busy || !isAuthenticated}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 disabled:opacity-45 text-gold-200 text-[11px] font-bold tracking-wider uppercase transition"
                   >
                     <Play className="w-3.5 h-3.5 text-gold-300" />
                     {busy ? "Running..." : "Run live scenario"}
@@ -477,8 +580,8 @@ export const TrustStudioView: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleCheckFeasibility}
-                    disabled={busy}
-                    className="px-3.5 py-2.5 rounded-xl border border-gold-300 bg-gold-50 hover:bg-gold-100 text-gold-800 text-[11px] font-bold tracking-wider uppercase transition"
+                    disabled={busy || !isAuthenticated}
+                    className="px-3.5 py-2.5 rounded-xl border border-gold-300 bg-gold-50 hover:bg-gold-100 disabled:opacity-45 text-gold-800 text-[11px] font-bold tracking-wider uppercase transition"
                   >
                     Check feasibility
                   </button>
@@ -490,6 +593,18 @@ export const TrustStudioView: React.FC = () => {
                     Preview prompt
                   </button>
                 </div>
+
+                {/* Live SSE progress stream */}
+                {busy && progressSteps.length > 0 && (
+                  <div className="rounded-xl bg-forest-50 border border-forest-200 px-3.5 py-2.5 text-[11px] text-forest-900 space-y-1">
+                    {progressSteps.map((st, idx) => (
+                      <p key={idx} className="flex items-center gap-2">
+                        <span className="w-1.5 h-1.5 rounded-full bg-gold-500 animate-pulse shrink-0" />
+                        <span>{st}</span>
+                      </p>
+                    ))}
+                  </div>
+                )}
 
                 {showPrompt && promptPreview && (
                   <div className="rounded-xl bg-forest-950 border border-gold-400/30 p-3.5 text-silver-100 space-y-1.5">
@@ -525,7 +640,7 @@ export const TrustStudioView: React.FC = () => {
                         <p className="font-serif text-lg font-semibold text-forest-950 tabular-nums">
                           {refResult.eligible_count} eligible dish{refResult.eligible_count === 1 ? "" : "es"}
                         </p>
-                        <p className="text-[10px] text-silver-500">Sort: {refResult.sort_order}</p>
+                        <p className="text-[10.5px] text-silver-500">Ranked by lowest price, then fastest delivery</p>
                       </div>
                       <div className="space-y-1.5">
                         {(refResult.top_recommendations || []).map((d: any) => (
@@ -579,27 +694,165 @@ export const TrustStudioView: React.FC = () => {
             </div>
           )}
 
-          {/* ==================== 2. WHAT-IF ==================== */}
-          {subTab === "whatif" && (
+          {/* ==================== 2. CHAOS MODE ==================== */}
+          {subTab === "chaos" && (
             <div className="rounded-2xl bg-[#fdfcf9] border border-silver-200 p-5 shadow-soft space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-serif text-xl font-semibold text-forest-950">What-If Simulator</h3>
-                  <p className="text-[11px] text-silver-500">
-                    Reference only · 0 LLM calls on slider movement · identical catalog snapshot
-                  </p>
-                </div>
-                <div className="flex gap-1.5">
+              <div>
+                <h3 className="font-serif text-xl font-semibold text-forest-950">Chaos Mode (Isolated Fault Injection)</h3>
+                <p className="text-[11px] text-silver-500">
+                  Request-local fault hooks — never modifies shared keys, circuit breakers, caches, or other users.
+                </p>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Selected Fault Event</span>
+                <select
+                  value={chaosEvent}
+                  onChange={(e) => setChaosEvent(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-silver-200 bg-white text-xs font-semibold text-forest-950"
+                >
+                  {(meta?.chaos_events || Object.keys(CHAOS_LABELS)).map((ev: string) => (
+                    <option key={ev} value={ev}>{CHAOS_LABELS[ev] || ev}</option>
+                  ))}
+                </select>
+              </label>
+
+              {isCheckoutChaos && (
+                <label className="flex items-center gap-2 text-xs text-silver-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useCompatibleFixture}
+                    onChange={(e) => setUseCompatibleFixture(e.target.checked)}
+                    className="accent-forest-800"
+                  />
+                  <span>Use compatible test fixture if current scenario has 0 eligible dishes</span>
+                </label>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleRunChaos("normal_control")}
+                  disabled={busy || suiteRunning || !isAuthenticated}
+                  className="px-3.5 py-2 rounded-xl border border-silver-200 bg-white hover:border-gold-400 disabled:opacity-45 text-[11px] font-bold text-forest-900"
+                >
+                  Run control
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRunChaos(chaosEvent)}
+                  disabled={busy || suiteRunning || !isAuthenticated}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 disabled:opacity-45 text-gold-200 text-[11px] font-bold tracking-wider uppercase"
+                >
+                  <Play className="w-3.5 h-3.5 text-gold-300" /> Run selected failure
+                </button>
+                {!suiteRunning ? (
                   <button
                     type="button"
-                    onClick={() => setModified(baseline)}
+                    onClick={handleRunFullSuite}
+                    disabled={busy || !isAuthenticated}
+                    className="px-3.5 py-2 rounded-xl border border-gold-300 bg-gold-50 hover:bg-gold-100 disabled:opacity-45 text-[11px] font-bold text-gold-800"
+                  >
+                    Run full suite · includes live calls
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => { suiteCancelRef.current = true; }}
+                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#faf0f0] border border-[#e3c3c3] text-[#8c2d2d] text-[11px] font-bold"
+                  >
+                    <Square className="w-3 h-3" /> Cancel suite
+                  </button>
+                )}
+              </div>
+
+              {chaosResult && (
+                <div className="rounded-xl border border-silver-200 bg-white p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-forest-950">
+                      {CHAOS_LABELS[chaosResult.chaos?.event] || chaosResult.chaos?.event}
+                      {chaosResult.chaos?.used_compatible_fixture && (
+                        <span className="ml-2 text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-gold-100 text-gold-800">
+                          Fixture
+                        </span>
+                      )}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      <span className="text-[9.5px] text-silver-500 self-center">Fault:</span>
+                      {verdictBadge(chaosResult.chaos?.fault_injection_verdict)}
+                      <span className="text-[9.5px] text-silver-500 self-center">Recovery:</span>
+                      {verdictBadge(chaosResult.chaos?.recovery_route_verdict)}
+                      <span className="text-[9.5px] text-silver-500 self-center">Task:</span>
+                      {verdictBadge(chaosResult.chaos?.task_correctness_verdict)}
+                    </div>
+                  </div>
+                  <p className="text-xs text-silver-700 bg-silver-50 rounded-lg p-2.5">{chaosResult.agent?.reply}</p>
+                  <div className="space-y-1 text-[10.5px] font-mono">
+                    {(chaosResult.chaos?.steps || []).map((st: any, i: number) => (
+                      <div key={i} className="flex items-center justify-between gap-2 border-b border-silver-100 last:border-0 py-1">
+                        <span className="text-forest-950">[{st.origin}] {st.step} ({st.adapter})</span>
+                        <span className="text-silver-500 truncate">{st.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {suiteResults.length > 0 && (
+                <div className="rounded-xl border border-silver-200 bg-white overflow-hidden">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-forest-50 border-b border-silver-200 text-[9px] uppercase tracking-wider text-forest-900">
+                      <tr>
+                        <th className="py-2 px-3">Event</th>
+                        <th className="py-2 px-3">Fault</th>
+                        <th className="py-2 px-3">Recovery</th>
+                        <th className="py-2 px-3 text-right">Task</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-silver-100">
+                      {suiteResults.map((r, i) => (
+                        <tr key={i}>
+                          <td className="py-2 px-3 font-mono text-[10.5px]">{r.chaos?.event}</td>
+                          <td className="py-2 px-3">{verdictBadge(r.chaos?.fault_injection_verdict)}</td>
+                          <td className="py-2 px-3">{verdictBadge(r.chaos?.recovery_route_verdict)}</td>
+                          <td className="py-2 px-3 text-right">{verdictBadge(r.chaos?.task_correctness_verdict)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <p className="text-[10px] text-silver-500 flex items-center gap-1.5">
+                <AlertTriangle className="w-3 h-3 text-gold-600 shrink-0" />
+                Provider verdicts show <strong>not reached</strong> when keys are missing and <strong>degraded</strong> when local fallback runs instead of Groq.
+              </p>
+            </div>
+          )}
+
+          {/* ==================== 3. WHAT-IF ==================== */}
+          {subTab === "whatif" && (
+            <div className="rounded-2xl bg-[#fdfcf9] border border-silver-200 p-5 shadow-soft space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-serif text-xl font-semibold text-forest-950">What-If Simulator</h3>
+                  <p className="text-[11.5px] text-silver-600 mt-1 leading-relaxed">
+                    Adjust your budget or delivery time to instantly see how your available dishes change.
+                    <br />
+                    If nothing matches, Twiggy finds the smallest tweak needed without dropping any safety rules.
+                  </p>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setModified({ ...baseline })}
                     className="px-2.5 py-1 rounded-lg border border-silver-200 bg-white text-[10.5px] font-semibold text-silver-600"
                   >
                     Reset comparison
                   </button>
                   <button
                     type="button"
-                    onClick={() => setBaseline(modified)}
+                    onClick={() => syncBaseline(modified)}
                     className="px-2.5 py-1 rounded-lg border border-gold-300 bg-gold-50 text-[10.5px] font-bold text-gold-800"
                   >
                     Use modified as baseline
@@ -609,35 +862,98 @@ export const TrustStudioView: React.FC = () => {
 
               <div className="grid sm:grid-cols-2 gap-4 text-xs">
                 <label className="space-y-1.5">
-                  <div className="flex justify-between">
-                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Modified Budget (₹)</span>
-                    <span className="font-mono font-bold text-forest-950 tabular-nums">₹{modified.budget_inr}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Budget (₹)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={5000}
+                      value={modified.budget_inr}
+                      onChange={(e) => setModified({ ...modified, budget_inr: Math.max(10, Number(e.target.value)) })}
+                      className="w-20 px-2 py-0.5 rounded border border-silver-200 bg-white font-mono text-right font-bold tabular-nums"
+                    />
                   </div>
                   <input
                     type="range"
                     min={50}
                     max={1500}
                     step={10}
-                    value={modified.budget_inr}
+                    value={Math.min(1500, modified.budget_inr)}
                     onChange={(e) => setModified({ ...modified, budget_inr: Number(e.target.value) })}
                     className="w-full accent-forest-800"
                   />
                 </label>
                 <label className="space-y-1.5">
-                  <div className="flex justify-between">
-                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Modified Max ETA (min)</span>
-                    <span className="font-mono font-bold text-forest-950 tabular-nums">{modified.max_eta_minutes}m</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Max ETA (min)</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={180}
+                      value={modified.max_eta_minutes}
+                      onChange={(e) => setModified({ ...modified, max_eta_minutes: Math.max(5, Number(e.target.value)) })}
+                      className="w-20 px-2 py-0.5 rounded border border-silver-200 bg-white font-mono text-right font-bold tabular-nums"
+                    />
                   </div>
                   <input
                     type="range"
                     min={10}
                     max={90}
                     step={5}
-                    value={modified.max_eta_minutes}
+                    value={Math.min(90, modified.max_eta_minutes)}
                     onChange={(e) => setModified({ ...modified, max_eta_minutes: Number(e.target.value) })}
                     className="w-full accent-forest-800"
                   />
                 </label>
+                <label className="space-y-1">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Cuisine</span>
+                  <select
+                    value={modified.cuisine || ""}
+                    onChange={(e) => setModified({ ...modified, cuisine: e.target.value || null })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
+                  >
+                    <option value="">Any cuisine</option>
+                    {(meta?.cuisines || []).map((c: string) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Min Spice Level</span>
+                  <select
+                    value={modified.min_spice === null || modified.min_spice === undefined ? "" : String(modified.min_spice)}
+                    onChange={(e) => setModified({ ...modified, min_spice: e.target.value === "" ? null : Number(e.target.value) })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
+                  >
+                    <option value="">Any spice</option>
+                    {[0, 1, 2, 3, 4, 5].map((lv) => (
+                      <option key={lv} value={lv}>Level {lv}/5</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700 block">Add Allergen Exclusions</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(meta?.allergens || ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"]).map((a: string) => {
+                    const active = (modified.allergens || []).includes(a);
+                    return (
+                      <button
+                        key={a}
+                        type="button"
+                        onClick={() => toggleAllergen(a, modified, setModified)}
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold border transition capitalize ${
+                          active
+                            ? "bg-forest-900 border-gold-400 text-gold-200"
+                            : "bg-white border-silver-200 text-silver-700 hover:border-gold-400"
+                        }`}
+                      >
+                        {a.replace("_", " ")}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {compareData && (
@@ -646,6 +962,9 @@ export const TrustStudioView: React.FC = () => {
                     <p className="text-[9.5px] font-bold uppercase tracking-wider text-silver-500">Original Baseline</p>
                     <p className="font-serif text-2xl font-semibold text-forest-950">{compareData.baseline.eligible_count} matches</p>
                     <p className="text-[11px] text-silver-600">
+                      {baseline.city} · {baseline.diet} · ₹{baseline.budget_inr} · ≤{baseline.max_eta_minutes}m
+                    </p>
+                    <p className="text-[11px] text-silver-500">
                       Top: {compareData.baseline.top_recommendations?.[0]?.dish_name || "None"}
                     </p>
                   </div>
@@ -660,6 +979,9 @@ export const TrustStudioView: React.FC = () => {
                       </span>
                     </p>
                     <p className="text-[11px] text-silver-700">
+                      {modified.city} · {modified.diet} · ₹{modified.budget_inr} · ≤{modified.max_eta_minutes}m
+                    </p>
+                    <p className="text-[11px] text-silver-600">
                       Top: {compareData.modified.top_recommendations?.[0]?.dish_name || "None"}
                     </p>
                   </div>
@@ -689,134 +1011,19 @@ export const TrustStudioView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setScenario(modified);
+                  setScenario({ ...modified });
                   handleRunLive(modified);
                 }}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 disabled:opacity-50 text-gold-200 text-[11px] font-bold tracking-wider uppercase"
+                disabled={busy || !isAuthenticated}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 disabled:opacity-45 text-gold-200 text-[11px] font-bold tracking-wider uppercase"
               >
                 <Play className="w-3.5 h-3.5 text-gold-300" /> Run agent on modified scenario
               </button>
             </div>
           )}
-
-          {/* ==================== 3. CHAOS MODE ==================== */}
-          {subTab === "chaos" && (
-            <div className="rounded-2xl bg-[#fdfcf9] border border-silver-200 p-5 shadow-soft space-y-4">
-              <div>
-                <h3 className="font-serif text-xl font-semibold text-forest-950">Chaos Mode (Isolated Fault Injection)</h3>
-                <p className="text-[11px] text-silver-500">
-                  Request-local fault hooks — never modifies shared keys, circuit breakers, caches, or other users.
-                </p>
-              </div>
-
-              <label className="block space-y-1">
-                <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Selected Fault Event</span>
-                <select
-                  value={chaosEvent}
-                  onChange={(e) => setChaosEvent(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-silver-200 bg-white text-xs font-semibold text-forest-950"
-                >
-                  {(meta?.chaos_events || Object.keys(CHAOS_LABELS)).map((ev: string) => (
-                    <option key={ev} value={ev}>{CHAOS_LABELS[ev] || ev}</option>
-                  ))}
-                </select>
-              </label>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleRunChaos("normal_control")}
-                  disabled={busy || suiteRunning}
-                  className="px-3.5 py-2 rounded-xl border border-silver-200 bg-white hover:border-gold-400 text-[11px] font-bold text-forest-900"
-                >
-                  Run control
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRunChaos(chaosEvent)}
-                  disabled={busy || suiteRunning}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 disabled:opacity-50 text-gold-200 text-[11px] font-bold tracking-wider uppercase"
-                >
-                  <Play className="w-3.5 h-3.5 text-gold-300" /> Run selected failure
-                </button>
-                {!suiteRunning ? (
-                  <button
-                    type="button"
-                    onClick={handleRunFullSuite}
-                    disabled={busy}
-                    className="px-3.5 py-2 rounded-xl border border-gold-300 bg-gold-50 hover:bg-gold-100 text-[11px] font-bold text-gold-800"
-                  >
-                    Run full suite · includes live calls
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => { suiteCancelRef.current = true; }}
-                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#faf0f0] border border-[#e3c3c3] text-[#8c2d2d] text-[11px] font-bold"
-                  >
-                    <Square className="w-3 h-3" /> Cancel suite
-                  </button>
-                )}
-              </div>
-
-              {chaosResult && (
-                <div className="rounded-xl border border-silver-200 bg-white p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-forest-950">{CHAOS_LABELS[chaosResult.chaos?.event] || chaosResult.chaos?.event}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      <span className="text-[9.5px] text-silver-500 self-center">Fault:</span>
-                      {verdictBadge(chaosResult.chaos?.fault_injection_verdict)}
-                      <span className="text-[9.5px] text-silver-500 self-center">Recovery:</span>
-                      {verdictBadge(chaosResult.chaos?.recovery_route_verdict)}
-                      <span className="text-[9.5px] text-silver-500 self-center">Task:</span>
-                      {verdictBadge(chaosResult.chaos?.task_correctness_verdict)}
-                    </div>
-                  </div>
-                  <p className="text-xs text-silver-700 bg-silver-50 rounded-lg p-2.5">{chaosResult.agent?.reply}</p>
-                  <div className="space-y-1 text-[10.5px] font-mono">
-                    {(chaosResult.chaos?.steps || []).map((st: any, i: number) => (
-                      <div key={i} className="flex items-center justify-between gap-2 border-b border-silver-100 last:border-0 py-1">
-                        <span className="text-forest-950">[{st.origin}] {st.step} ({st.adapter})</span>
-                        <span className="text-silver-500 truncate">{st.detail}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {suiteResults.length > 0 && (
-                <div className="rounded-xl border border-silver-200 bg-white overflow-hidden">
-                  <table className="w-full text-[11px] text-left">
-                    <thead className="bg-forest-50 border-b border-silver-200 text-[9px] uppercase tracking-wider text-forest-900">
-                      <tr>
-                        <th className="py-2 px-3">Event</th>
-                        <th className="py-2 px-3">Recovery</th>
-                        <th className="py-2 px-3 text-right">Task</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-silver-100">
-                      {suiteResults.map((r, i) => (
-                        <tr key={i}>
-                          <td className="py-2 px-3 font-mono text-[10.5px]">{r.chaos?.event}</td>
-                          <td className="py-2 px-3">{verdictBadge(r.chaos?.recovery_route_verdict)}</td>
-                          <td className="py-2 px-3 text-right">{verdictBadge(r.chaos?.task_correctness_verdict)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              <p className="text-[10px] text-silver-500 flex items-center gap-1.5">
-                <AlertTriangle className="w-3 h-3 text-gold-600 shrink-0" />
-                Live suite calls use configured credentials for unfailed provider branches; offline-only cases use 0 model calls.
-              </p>
-            </div>
-          )}
         </div>
 
-        {/* Right: Shared Decision Receipt (below on mobile) */}
+        {/* Right: Shared per-mode Decision Receipt (below on mobile) */}
         <div className="lg:col-span-5 lg:sticky lg:top-4">
           <DecisionReceiptCard receipt={activeReceipt} />
         </div>

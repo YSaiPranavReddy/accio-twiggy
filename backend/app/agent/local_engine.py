@@ -17,9 +17,16 @@ _VIEW_CART_RE = re.compile(r"\b(show|view|see|check|open|mera)\b.*\bcart\b|\bwha
 _TRACK_ORDER_RE = re.compile(r"\b(track|status|where\s+is)\b.*\border\b|\border\s+status\b", re.IGNORECASE)
 _CANCEL_ORDER_RE = re.compile(r"\bcancel\b.*\border\b|\border\b.*\bcancel\b", re.IGNORECASE)
 _PREVIEW_PLACE_RE = re.compile(
-    r"\b(place|checkout|check\s+out|preview|confirm|finalize|order\s+now|proceed)\b.*\b(order|cart)?\b|\border\s+(it|now|kar\s+do|kardo)\b",
+    r"^\s*(?:please\s+)?(?:place|checkout|check\s+out|preview|confirm|finalize|order\s+now|proceed)\s+(?:my\s+|the\s+)?(?:order|cart)\b|\border\s+(?:it|now|kar\s+do|kardo)\b",
     re.IGNORECASE,
 )
+_SELECT_AND_PREVIEW_RE = re.compile(
+    r"\b(?:select|pick|choose)\s+(?:one|a)\b.*\b(?:prepare|create|generate)\b.*\bpreview\b",
+    re.IGNORECASE,
+)
+_PORTIONS_RE = re.compile(r"\((\d{1,2})\s+portions?\b|\b(\d{1,2})\s+portions?\b", re.IGNORECASE)
+_RESTAURANT_ID_RE = re.compile(r"\bat\s+restaurant\s+(R\d{2,4})\b", re.IGNORECASE)
+_EXACT_SPICE_RE = re.compile(r"\bspice\s+level\s+(?:at\s+least\s+)?(\d)\s*/\s*5\b", re.IGNORECASE)
 _REMOVE_RE = re.compile(r"\b(?:remove|delete|drop|hata\s*do|nikal\s*do)\s+(?:the\s+)?([a-zA-Z][a-zA-Z\s]{1,30}?)(?:\s+from\s+(?:my\s+)?cart)?\s*[.!]?$", re.IGNORECASE)
 _QTY_RE = re.compile(
     r"\b(?:make\s+it|set\s+(?:it|quantity)\s+to|change\s+(?:it|quantity)\s+to|qty|quantity)\s+(\d+|one|two|three|four|five|ek|do|teen|char|paanch)\b",
@@ -305,17 +312,25 @@ def run_local_rule_engine(
             "guardrail_triggered": False,
         }
 
-    # 8. Food search / Hinglish / allergen update / safe recommendation
+    # 8. Food search / Hinglish / allergen update / safe recommendation / structured select-and-preview
     query, cuisine = _extract_food_query(text)
+    wants_auto_preview = bool(_SELECT_AND_PREVIEW_RE.search(text))
+    m_port = _PORTIONS_RE.search(text)
+    target_qty = int(m_port.group(1) or m_port.group(2)) if m_port else int(msg_constraints.get("target_quantity") or 1)
+    m_rid = _RESTAURANT_ID_RE.search(text)
+    target_rid = m_rid.group(1).upper() if m_rid else None
+    m_sp = _EXACT_SPICE_RE.search(text)
+    if m_sp and msg_constraints.get("min_spice") is None:
+        msg_constraints["min_spice"] = int(m_sp.group(1))
     has_filters = any(
         k in msg_constraints for k in ("max_budget", "max_eta", "min_spice", "session_diet", "extra_allergens")
     )
 
-    if query or cuisine or has_filters:
+    if query or cuisine or has_filters or wants_auto_preview:
         eff_diet, eff_allergens = commerce.get_effective_restrictions(user, cart)
 
         # If user ONLY tightened allergens (e.g. "no peanuts") with no food query
-        if explicit_allergens and not query and not cuisine and "max_budget" not in msg_constraints and "max_eta" not in msg_constraints and "min_spice" not in msg_constraints:
+        if explicit_allergens and not wants_auto_preview and not query and not cuisine and "max_budget" not in msg_constraints and "max_eta" not in msg_constraints and "min_spice" not in msg_constraints:
             all_str = ", ".join(a.replace("_", " ") for a in eff_allergens)
             reply = f"Got it — I've locked out **{', '.join(explicit_allergens)}**. Your active excluded allergens are now: **{all_str}**. What would you like to search for?"
             return {
@@ -340,15 +355,17 @@ def run_local_rule_engine(
                     query = None
                     break
 
-        search_args: dict[str, Any] = {"limit": 5}
+        search_args: dict[str, Any] = {"limit": 10 if wants_auto_preview else 5}
         if query:
             search_args["query"] = query
         if cuisine:
             search_args["cuisine"] = cuisine
-        if msg_constraints.get("max_budget") is not None:
-            search_args["max_price"] = int(msg_constraints["max_budget"])
-        elif sc.get("max_budget") is not None and not msg_constraints.get("budget_increase"):
-            search_args["max_price"] = int(sc["max_budget"])
+        effective_max_total = msg_constraints.get("max_budget")
+        if effective_max_total is None and sc.get("max_budget") is not None and not msg_constraints.get("budget_increase"):
+            effective_max_total = sc["max_budget"]
+        if effective_max_total is not None:
+            # Per-unit ceiling when searching for multiple portions of one dish
+            search_args["max_price"] = max(1, int(effective_max_total) // max(1, target_qty))
         if msg_constraints.get("max_eta") is not None:
             search_args["max_eta"] = int(msg_constraints["max_eta"])
         if msg_constraints.get("min_spice") is not None:
@@ -373,6 +390,63 @@ def run_local_rule_engine(
             }
 
         rests = res.get("restaurants") or []
+        if target_rid:
+            rests = [r for r in rests if r.get("id") == target_rid]
+
+        # Structured Trust Studio request: independently pick top safe dish, add requested quantity, prepare preview (STOP before place!)
+        if wants_auto_preview and rests:
+            chosen_dish = None
+            chosen_rest = None
+            for r in rests:
+                for d in (r.get("sample_dishes") or []):
+                    if effective_max_total is not None and d["price"] * target_qty > int(effective_max_total):
+                        continue
+                    chosen_dish = d
+                    chosen_rest = r
+                    break
+                if chosen_dish:
+                    break
+
+            if chosen_dish and chosen_rest:
+                add_res = _run_traced_tool(
+                    user.id,
+                    "add_to_cart",
+                    {"dish_id": chosen_dish["id"], "quantity": target_qty},
+                    trace,
+                )
+                if add_res.get("ok") and add_res.get("cart"):
+                    events.append({"event": "cart", "data": add_res["cart"]})
+                    prev_args: dict[str, Any] = {}
+                    if effective_max_total is not None:
+                        prev_args["max_total"] = int(effective_max_total)
+                    prev_res = _run_traced_tool(user.id, "preview_order", prev_args, trace)
+                    if prev_res.get("ok"):
+                        preview_data = dict(prev_res)
+                        last_preview_max_total = prev_args.get("max_total")
+                        summary = prev_res.get("summary") or add_res["cart"]
+                        events.append({"event": "cart", "data": summary})
+                        if prev_res.get("requires_high_value_ack"):
+                            guardrail_triggered = True
+                            reply = (
+                                f"Selected **{target_qty}× {chosen_dish['name']}** from **{chosen_rest['name']}** "
+                                f"(₹{summary.get('total', 0)}). High-value order (>₹2,000) — please reply **yes** to acknowledge first."
+                            )
+                        else:
+                            reply = (
+                                f"Selected **{target_qty}× {chosen_dish['name']}** from **{chosen_rest['name']}** "
+                                f"and prepared an order preview for **₹{summary.get('total', 0)}** "
+                                f"(ETA ~{summary.get('eta_minutes', 0)} min). Reply **yes** or click **Confirm Order** to place it."
+                            )
+                        return {
+                            "reply": reply,
+                            "trace": trace,
+                            "events": events,
+                            "preview_data": preview_data,
+                            "last_preview_max_total": last_preview_max_total,
+                            "recommendations": [],
+                            "guardrail_triggered": guardrail_triggered,
+                        }
+
         if rests:
             rec_data = get_explainable_recommendations(
                 db,
@@ -380,11 +454,11 @@ def run_local_rule_engine(
                 query=search_args.get("query"),
                 cuisine=search_args.get("cuisine"),
                 veg_only=bool(search_args.get("veg_only", False)),
-                max_price=search_args.get("max_price"),
+                max_price=int(effective_max_total) if effective_max_total is not None else None,
                 max_eta=search_args.get("max_eta"),
                 min_spice=search_args.get("min_spice"),
                 exclude_allergens=search_args.get("exclude_allergens"),
-                quantity=int(msg_constraints.get("target_quantity") or 1),
+                quantity=target_qty,
                 limit=3,
             )
             recommendations = rec_data.get("recommendations") or []

@@ -64,9 +64,6 @@ export const DecisionReceiptCard: React.FC<Props> = ({ receipt, notRecordedMessa
             <h3 className="font-serif text-xl font-semibold text-forest-950 mt-0.5 leading-tight">
               Verifiable Evidence
             </h3>
-            <p className="text-[10px] font-mono text-silver-500 mt-1 break-all">
-              {receipt.receipt_id} · {receipt.catalog_revision}
-            </p>
           </div>
           <div className="flex items-center gap-1.5 print:hidden">
             <button

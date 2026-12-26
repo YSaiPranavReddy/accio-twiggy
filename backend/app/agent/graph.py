@@ -414,6 +414,10 @@ def _emit_local_fallback_turn(
     prior_out_tok: int = 0,
     prior_cost_usd: float = 0.0,
     prior_guardrail: bool = False,
+    model_attempts: int = 0,
+    successful_model_calls: int = 0,
+    failed_model_calls: int = 0,
+    injected_failures: int = 0,
 ) -> Iterator[dict[str, Any]]:
     """Run tier-3 deterministic local rule engine with Essential Mode UX & full guardrails."""
     yield {
@@ -496,6 +500,10 @@ def _emit_local_fallback_turn(
                 "ttft_ms": latency_ms,
                 "input_tokens": prior_in_tok,
                 "output_tokens": prior_out_tok,
+                "model_attempts": model_attempts,
+                "successful_model_calls": successful_model_calls,
+                "failed_model_calls": failed_model_calls,
+                "injected_failures": injected_failures,
                 "llm_cost_usd": round(prior_cost_usd, 6),
                 "cost_usd": round(prior_cost_usd, 6),
                 "error": False,
@@ -522,6 +530,10 @@ def _emit_local_fallback_turn(
             "ttft_ms": latency_ms,
             "input_tokens": prior_in_tok,
             "output_tokens": prior_out_tok,
+            "model_attempts": model_attempts,
+            "successful_model_calls": successful_model_calls,
+            "failed_model_calls": failed_model_calls,
+            "injected_failures": injected_failures,
             "llm_cost_usd": round(prior_cost_usd, 6),
             "cost_usd": round(prior_cost_usd, 6),
             "error": False,
@@ -613,6 +625,10 @@ def run_chat_turn(
     total_in_tok = 0
     total_out_tok = 0
     total_cost_usd = 0.0
+    model_attempts = 0
+    successful_model_calls = 0
+    failed_model_calls = 0
+    injected_failures = 0
     final_reply_parts: list[str] = []
     had_error = False
     guardrail_triggered = False
@@ -637,6 +653,7 @@ def run_chat_turn(
                     fallback_reason = fallback_reason or skip_reason or "circuit_open"
                     continue
                 try:
+                    model_attempts += 1
                     bound = model.bind_tools(tools)
                     agg: AIMessageChunk | None = None
                     step_streamed_text = []
@@ -650,10 +667,16 @@ def run_chat_turn(
                             step_streamed_text.append(text_delta)
                             yield {"event": "token", "data": {"text": text_delta}}
                     record_success(pname)
+                    successful_model_calls += 1
                     step_msg = agg if agg is not None else AIMessage(content="")
                     step_provider = pname
                     break
                 except Exception as exc:
+                    if "Injected" in str(exc) or "Chaos Mode" in str(exc):
+                        injected_failures += 1
+                        model_attempts = max(0, model_attempts - 1)
+                    else:
+                        failed_model_calls += 1
                     info = record_failure(pname, exc)
                     fallback_reason = info["reason"]
                     logger.warning("LLM provider %s failed (%s, circuit=%s): %s", pname, info["reason"], info["status"], exc)
@@ -705,6 +728,10 @@ def run_chat_turn(
                     prior_out_tok=total_out_tok,
                     prior_cost_usd=total_cost_usd,
                     prior_guardrail=guardrail_triggered,
+                    model_attempts=model_attempts,
+                    successful_model_calls=successful_model_calls,
+                    failed_model_calls=failed_model_calls,
+                    injected_failures=injected_failures,
                 )
                 return
 
@@ -925,6 +952,10 @@ def run_chat_turn(
                 "ttft_ms": ttft_ms,
                 "input_tokens": total_in_tok,
                 "output_tokens": total_out_tok,
+                "model_attempts": model_attempts,
+                "successful_model_calls": successful_model_calls,
+                "failed_model_calls": failed_model_calls,
+                "injected_failures": injected_failures,
                 "llm_cost_usd": round(total_cost_usd, 6),
                 "cost_usd": round(total_cost_usd, 6),
                 "error": had_error,
@@ -951,6 +982,10 @@ def run_chat_turn(
             "ttft_ms": ttft_ms,
             "input_tokens": total_in_tok,
             "output_tokens": total_out_tok,
+            "model_attempts": model_attempts,
+            "successful_model_calls": successful_model_calls,
+            "failed_model_calls": failed_model_calls,
+            "injected_failures": injected_failures,
             "llm_cost_usd": round(total_cost_usd, 6),
             "cost_usd": round(total_cost_usd, 6),
             "error": had_error,

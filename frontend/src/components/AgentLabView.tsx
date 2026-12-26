@@ -18,7 +18,10 @@ function pathForLabTab(tab: LabTab): string {
   return "/lab/trust";
 }
 
-export const AgentLabView: React.FC = () => {
+export const AgentLabView: React.FC<{
+  isAuthenticated?: boolean;
+  onQuickDemo?: () => Promise<void> | void;
+}> = ({ isAuthenticated = true, onQuickDemo }) => {
   const [activeTab, setActiveTab] = useState<LabTab>(() =>
     typeof window !== "undefined" ? labTabFromPath(window.location.pathname) : "trust",
   );
@@ -43,44 +46,26 @@ export const AgentLabView: React.FC = () => {
     id: LabTab;
     label: string;
     subtitle: string;
-    badge: string;
-    badgeTone: string;
     icon: React.FC<{ className?: string }>;
   }> = [
-    {
-      id: "trust",
-      label: "Trust Studio",
-      subtitle: "Interactive testing",
-      badge: "Live · Simulated",
-      badgeTone: "bg-forest-50 text-forest-800 border-forest-200",
-      icon: ShieldCheck,
-    },
-    {
-      id: "developer",
-      label: "Developer Console",
-      subtitle: "Technical integration",
-      badge: "Live · Simulated",
-      badgeTone: "bg-gold-50 text-gold-800 border-gold-300",
-      icon: Terminal,
-    },
-    {
-      id: "metrics",
-      label: "Eval Metrics",
-      subtitle: "Performance benchmarks",
-      badge: "Recorded",
-      badgeTone: "bg-silver-100 text-silver-700 border-silver-300",
-      icon: BarChart3,
-    },
+    { id: "trust", label: "Trust Studio", subtitle: "Interactive testing", icon: ShieldCheck },
+    { id: "developer", label: "Developer Console", subtitle: "MCP & security", icon: Terminal },
+    { id: "metrics", label: "Eval Metrics", subtitle: "Benchmarks", icon: BarChart3 },
   ];
+
+  const activeIdx = Math.max(
+    0,
+    tabs.findIndex((t) => t.id === activeTab),
+  );
 
   return (
     <div className="h-full overflow-y-auto scrollbar-thin bg-[#f6f5f0]">
-      <div className="max-w-6xl mx-auto px-5 md:px-7 py-5 md:py-7 space-y-5">
-        {/* Agent Lab Header + Horizontal Segmented Control */}
+      <div className="max-w-6xl mx-auto px-5 md:px-7 py-5 md:py-6 space-y-6">
+        {/* Heading on left + wide sliding 3-tab bar on right */}
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
+          <div className="shrink-0">
             <p className="text-[10px] font-bold tracking-[0.22em] uppercase text-gold-700 flex items-center gap-1.5">
-              <FlaskConical className="w-3.5 h-3.5 text-gold-600" /> Verification, Security &amp; Telemetry
+              <FlaskConical className="w-3.5 h-3.5 text-gold-600" /> Verification &amp; Telemetry
             </p>
             <h2 className="font-serif text-3xl font-semibold text-forest-950 leading-tight mt-0.5">
               Agent{" "}
@@ -91,47 +76,53 @@ export const AgentLabView: React.FC = () => {
             </h2>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Agent Lab sections"
-            className="inline-flex flex-wrap bg-white border border-gold-300/80 p-1 rounded-2xl shadow-soft gap-1"
-          >
-            {tabs.map((t) => {
-              const Icon = t.icon;
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  role="tab"
-                  aria-selected={active}
-                  type="button"
-                  onClick={() => switchTab(t.id)}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-left transition ${
-                    active
-                      ? "bg-forest-900 border border-gold-400/60 text-gold-200 shadow-soft"
-                      : "border border-transparent text-silver-700 hover:bg-gold-50/60 hover:text-forest-950"
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? "text-gold-300" : "text-silver-400"}`} />
-                  <span>
-                    <span className="block text-[11.5px] font-bold leading-none">{t.label}</span>
-                    <span
-                      className={`block text-[9.5px] mt-0.5 leading-none ${
-                        active ? "text-silver-300" : "text-silver-400"
-                      }`}
-                    >
-                      {t.subtitle}
+          <div className="w-full lg:w-auto lg:flex-1 max-w-3xl ml-auto">
+            <div
+              role="tablist"
+              aria-label="Agent Lab sections"
+              className="relative grid grid-cols-3 bg-white border border-gold-300/80 p-1.5 rounded-2xl shadow-soft"
+            >
+              {/* Animated sliding pill */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1.5 bottom-1.5 left-1.5 w-[calc((100%-12px)/3)] rounded-xl bg-forest-900 border border-gold-400/60 shadow-soft transition-transform duration-300 ease-out"
+                style={{ transform: `translateX(${activeIdx * 100}%)` }}
+              />
+              {tabs.map((t) => {
+                const Icon = t.icon;
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    onClick={() => switchTab(t.id)}
+                    className={`relative z-10 inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl transition-colors duration-300 ${
+                      active ? "text-gold-200" : "text-silver-600 hover:text-forest-950"
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 transition-colors duration-300 ${active ? "text-gold-300" : "text-silver-400"}`} />
+                    <span className="text-left">
+                      <span className="block text-xs font-bold leading-none">{t.label}</span>
+                      <span
+                        className={`hidden sm:block text-[10px] mt-1 leading-none transition-colors duration-300 ${
+                          active ? "text-silver-300" : "text-silver-400"
+                        }`}
+                      >
+                        {t.subtitle}
+                      </span>
                     </span>
-                  </span>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
         {/* Preserve state across tab switches via CSS hidden */}
-        <div className={activeTab === "trust" ? "animate-fade-up" : "hidden"}>
-          <TrustStudioView />
+        <div className={activeTab === "trust" ? "pt-2 animate-fade-up" : "hidden"}>
+          <TrustStudioView isAuthenticated={isAuthenticated} onQuickDemo={onQuickDemo} />
         </div>
 
         <div className={activeTab === "developer" ? "animate-fade-up" : "hidden"}>
@@ -139,14 +130,6 @@ export const AgentLabView: React.FC = () => {
         </div>
 
         <div className={activeTab === "metrics" ? "animate-fade-up" : "hidden"}>
-          <div className="mb-3 flex items-center gap-2">
-            <span className="text-[9.5px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-silver-100 border border-silver-300 text-silver-700">
-              Recorded
-            </span>
-            <span className="text-[11px] text-silver-500">
-              Evaluation snapshot metrics from live agent runs and deterministic guardrail checks.
-            </span>
-          </div>
           <div className="-mx-5 md:-mx-7">
             <EvalsView />
           </div>

@@ -19,7 +19,7 @@ import { TrustStudioView } from "./TrustStudioView";
 
 export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [topView, setTopView] = useState<"studio" | "console">(embedded ? "console" : "studio");
-  const [section, setSection] = useState<"injections" | "mcp">("injections");
+  const [section, setSection] = useState<"mcp" | "injections">("mcp");
 
   // Prompt Injection Demo state
   const [fixtures, setFixtures] = useState<any[]>([]);
@@ -146,8 +146,8 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
         {topView === "console" && (
           <div className="flex bg-silver-100 border border-silver-200 p-1 rounded-full w-fit">
             {[
-              { id: "injections", label: "Prompt Injection Demo", icon: ShieldAlert },
               { id: "mcp", label: "MCP Developer Console", icon: Terminal },
+              { id: "injections", label: "Prompt Injection Demo", icon: ShieldAlert },
             ].map((t) => {
               const Icon = t.icon;
               const active = section === t.id;
@@ -444,7 +444,6 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
                             User-Confirm Only
                           </span>
                         )}
-                        <span className="text-xs text-silver-500 truncate">{tool.description}</span>
                       </div>
                       {isOpen ? (
                         <ChevronDown className="w-4 h-4 text-silver-400 shrink-0" />

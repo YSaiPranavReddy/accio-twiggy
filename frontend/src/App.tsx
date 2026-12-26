@@ -179,6 +179,15 @@ export function App() {
     );
   }
 
+  const startQuickDemoFromLab = async () => {
+    const res = await api.createEvalToken({ diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 500 });
+    setStoredToken(res.token);
+    const prof = await api.getProfile();
+    setUser(prof.user);
+    setPrefs(prof.preferences);
+    await refreshAll();
+  };
+
   // Public /lab/* (and /evals, /console aliases) Agent Lab view
   if (!user && tab === "lab") {
     return (
@@ -193,7 +202,7 @@ export function App() {
           </button>
         </header>
         <main className="flex-1 min-h-0 overflow-hidden">
-          <AgentLabView />
+          <AgentLabView isAuthenticated={false} onQuickDemo={startQuickDemoFromLab} />
         </main>
       </div>
     );
@@ -322,7 +331,7 @@ export function App() {
           {tab === "browse" && <BrowseView user={user} onCartUpdate={setCart} />}
           {tab === "groups" && <GroupOrderView user={user} initialCode={initialGroupCodeFromUrl()} onCartLoaded={setCart} />}
           {tab === "orders" && <OrdersView orders={orders} preferences={prefs} onRefresh={refreshAll} />}
-          {tab === "lab" && <AgentLabView />}
+          {tab === "lab" && <AgentLabView isAuthenticated={true} />}
         </main>
 
         {/* Desktop Collapsible Live Cart Rail */}

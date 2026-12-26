@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+import queue
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -55,6 +58,7 @@ class ChaosRequest(BaseModel):
     scenario: ScenarioInput
     event: str = Field(default="normal_control")
     idempotency_key: str | None = Field(default=None, max_length=128)
+    use_compatible_fixture: bool = False
 
 
 @router.get("/metadata")
@@ -180,6 +184,59 @@ def post_run_live(
     )
 
 
+@router.post("/run-stream")
+def post_run_live_stream(
+    payload: RunRequest,
+    user: User = Depends(get_current_user),
+):
+    """Stream real incremental sandbox progress events via SSE followed by the final result."""
+    check_rate_limit("trust_studio_run", user.id, 15)
+    uid = user.id
+    scenario = payload.scenario
+    idem_key = payload.idempotency_key
+
+    def _sse(ev_name: str, data: dict[str, Any]) -> str:
+        return f"event: {ev_name}\ndata: {json.dumps(data, default=str)}\n\n"
+
+    def event_gen():
+        from app.db import get_session_factory
+
+        q: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+
+        def _worker():
+            db = get_session_factory()()
+            try:
+                out = run_sandbox_scenario(
+                    db,
+                    uid,
+                    scenario,
+                    chaos_event="normal_control",
+                    idempotency_key=idem_key,
+                    on_progress=lambda ev_name, ev_data: q.put((ev_name, ev_data)),
+                )
+                q.put(("result", out))
+            except Exception as exc:
+                q.put(("error", {"message": str(exc), "code": getattr(exc, "code", "RUN_ERROR")}))
+            finally:
+                db.close()
+                q.put(None)
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            ev_name, ev_data = item
+            yield _sse(ev_name, ev_data)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/chaos")
 def post_run_chaos(
     payload: ChaosRequest,
@@ -201,6 +258,7 @@ def post_run_chaos(
         payload.scenario,
         chaos_event=payload.event,
         idempotency_key=payload.idempotency_key,
+        use_compatible_fixture=payload.use_compatible_fixture,
     )
 
 
