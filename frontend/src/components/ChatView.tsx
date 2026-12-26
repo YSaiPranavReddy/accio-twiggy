@@ -308,6 +308,7 @@ export const ChatView: React.FC<Props> = ({
   const [showTodPicks, setShowTodPicks] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
+  const [essentialMode, setEssentialMode] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortRefs = useRef<AbortController[]>([]);
   const hydratedRef = useRef(false);
@@ -430,6 +431,8 @@ export const ChatView: React.FC<Props> = ({
             if (event === "session") {
               setSessionId(data.session_id);
               setStoredSessionId(data.session_id);
+            } else if (event === "mode") {
+              setEssentialMode(data?.execution_mode === "local_rules");
             } else if (event === "tool_call") {
               setMessages((prev) =>
                 prev.map((m) =>
@@ -716,8 +719,20 @@ export const ChatView: React.FC<Props> = ({
         <div ref={endRef} />
       </div>
 
+      {/* Subtle Essential Mode Banner (Tier-3 local fallback) */}
+      {essentialMode && (
+        <div className="px-4 md:px-6 pt-2.5 bg-[#fafaf8] border-t border-gold-200/70">
+          <div className="max-w-4xl mx-auto flex items-center gap-2 rounded-xl bg-gold-50 border border-gold-300/80 px-3.5 py-2 text-[11px] text-forest-900">
+            <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+            <span>
+              <strong className="font-bold">Essential Mode</strong> — AI services are temporarily unavailable. You can still search, customise and place orders.
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Composer */}
-      <div className="px-4 md:px-6 py-4 border-t border-silver-200 bg-[#fafaf8]">
+      <div className={`px-4 md:px-6 py-4 bg-[#fafaf8] ${essentialMode ? "" : "border-t border-silver-200"}`}>
         <form
           onSubmit={(e) => {
             e.preventDefault();

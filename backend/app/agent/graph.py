@@ -11,7 +11,9 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Huma
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agent.circuit_breaker import allow_request, record_failure, record_success
 from app.agent.llm import build_llm_candidates, estimate_cost_usd
+from app.agent.local_engine import run_local_rule_engine
 from app.agent.mcp_client import build_langchain_tools, invoke_mcp_tool_for_user, sanitize_result_for_llm
 from app.config import get_settings
 from app.models import ChatMessage, ChatSession, User
@@ -248,6 +250,163 @@ def _handle_confirmation_turn(
     yield {"event": "done", "data": {"session_id": session.id, "tool_calls": len(trace), "placed_order": placed_order, "error": placed_order is None}}
 
 
+def _persist_and_yield_preview(
+    db: Session,
+    session: ChatSession,
+    preview_data: dict[str, Any] | None,
+    last_preview_max_total: int | None,
+) -> Iterator[dict[str, Any]]:
+    if not preview_data:
+        return
+    if preview_data.get("requires_high_value_ack") and preview_data.get("ack_token"):
+        session.pending_ack_token = preview_data["ack_token"]
+        session.pending_confirmation_id = None
+        session.pending_max_total = last_preview_max_total
+        session.pending_summary = preview_data.get("summary")
+        db.commit()
+        yield {
+            "event": "confirmation_required",
+            "data": {
+                "confirmation_id": None,
+                "requires_high_value_ack": True,
+                "summary": preview_data.get("summary"),
+            },
+        }
+    elif preview_data.get("ready_to_place") and preview_data.get("confirmation_id"):
+        session.pending_confirmation_id = preview_data["confirmation_id"]
+        session.pending_ack_token = None
+        session.pending_max_total = last_preview_max_total
+        session.pending_summary = preview_data.get("summary")
+        db.commit()
+        yield {
+            "event": "confirmation_required",
+            "data": {
+                "confirmation_id": preview_data["confirmation_id"],
+                "requires_high_value_ack": False,
+                "summary": preview_data.get("summary"),
+            },
+        }
+
+
+def _emit_local_fallback_turn(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    user_message: str,
+    *,
+    fallback_reason: str,
+    t_start: float,
+    prior_trace: list[dict[str, Any]] | None = None,
+    prior_providers: list[str] | None = None,
+    prior_in_tok: int = 0,
+    prior_out_tok: int = 0,
+    prior_cost_usd: float = 0.0,
+    prior_guardrail: bool = False,
+) -> Iterator[dict[str, Any]]:
+    """Run tier-3 deterministic local rule engine with Essential Mode UX & full guardrails."""
+    yield {
+        "event": "mode",
+        "data": {
+            "execution_mode": "local_rules",
+            "fallback_used": True,
+            "fallback_reason": fallback_reason,
+            "label": "Essential Mode",
+        },
+    }
+
+    local_out = run_local_rule_engine(db, user, session, user_message)
+    trace = list(prior_trace or [])
+    for entry in local_out["trace"]:
+        yield {"event": "tool_call", "data": {"name": entry["name"], "args": entry["args"]}}
+        yield {
+            "event": "tool_result",
+            "data": {"name": entry["name"], "result": entry["result"], "latency_ms": entry["latency_ms"]},
+        }
+        trace.append(entry)
+
+    for ev in local_out["events"]:
+        yield ev
+
+    reply = local_out["reply"]
+    yield {"event": "token", "data": {"text": reply}}
+    yield from _persist_and_yield_preview(db, session, local_out["preview_data"], local_out["last_preview_max_total"])
+
+    latency_ms = int((time.perf_counter() - t_start) * 1000)
+    guardrail_triggered = bool(prior_guardrail or local_out["guardrail_triggered"])
+    providers_used = list(prior_providers or [])
+    if "local:rules" not in providers_used:
+        providers_used.append("local:rules")
+
+    log_structured(
+        "agent_turn",
+        provider="local:rules",
+        execution_mode="local_rules",
+        providers_used=providers_used,
+        tool_calls=len(trace),
+        cache_hits=0,
+        latency_ms=latency_ms,
+        ttft_ms=latency_ms,
+        fallback_used=True,
+        fallback_reason=fallback_reason,
+        guardrail_triggered=guardrail_triggered,
+        llm_cost_usd=round(prior_cost_usd, 6),
+        cost_usd=round(prior_cost_usd, 6),
+        status="success",
+    )
+
+    db.add(
+        ChatMessage(
+            session_id=session.id,
+            role="assistant",
+            content=reply,
+            tool_trace=trace,
+            meta={
+                "provider": "local:rules",
+                "execution_mode": "local_rules",
+                "providers_used": providers_used,
+                "fallback_used": True,
+                "fallback_reason": fallback_reason,
+                "guardrail_triggered": guardrail_triggered,
+                "tool_calls": len(trace),
+                "cache_hits": 0,
+                "latency_ms": latency_ms,
+                "ttft_ms": latency_ms,
+                "input_tokens": prior_in_tok,
+                "output_tokens": prior_out_tok,
+                "llm_cost_usd": round(prior_cost_usd, 6),
+                "cost_usd": round(prior_cost_usd, 6),
+                "error": False,
+                "recommendations": local_out["recommendations"],
+            },
+        )
+    )
+    db.commit()
+
+    yield {
+        "event": "done",
+        "data": {
+            "session_id": session.id,
+            "provider": "local:rules",
+            "execution_mode": "local_rules",
+            "providers_used": providers_used,
+            "fallback_used": True,
+            "fallback_reason": fallback_reason,
+            "guardrail_triggered": guardrail_triggered,
+            "tool_calls": len(trace),
+            "cache_hits": 0,
+            "latency_ms": latency_ms,
+            "ttft_ms": latency_ms,
+            "input_tokens": prior_in_tok,
+            "output_tokens": prior_out_tok,
+            "llm_cost_usd": round(prior_cost_usd, 6),
+            "cost_usd": round(prior_cost_usd, 6),
+            "error": False,
+            "requires_confirmation": bool(session.pending_confirmation_id or session.pending_ack_token),
+            "requires_high_value_ack": bool(session.pending_ack_token),
+        },
+    }
+
+
 def run_chat_turn(
     db: Session,
     user: User,
@@ -282,21 +441,18 @@ def run_chat_turn(
         db.commit()
 
     candidates = build_llm_candidates()
+    t_start = time.perf_counter()
     if not candidates:
-        reply = (
-            "No LLM API key is configured yet. Add `GEMINI_API_KEY` or `GROQ_API_KEY` to `backend/.env` "
-            "and restart the server to chat with Genie."
+        yield from _emit_local_fallback_turn(
+            db,
+            user,
+            session,
+            user_message,
+            fallback_reason="no_llm_configured",
+            t_start=t_start,
         )
-        yield {"event": "token", "data": {"text": reply}}
-        db.add(ChatMessage(session_id=session.id, role="assistant", content=reply, tool_trace=[]))
-        db.commit()
-        yield {
-            "event": "done",
-            "data": {"session_id": session.id, "tool_calls": 0, "latency_ms": 0, "ttft_ms": None, "cost_usd": 0.0, "error": True},
-        }
         return
 
-    t_start = time.perf_counter()
     ttft_ms: int | None = None
     yield {"event": "status", "data": {"stage": "thinking", "message": "Understanding your request..."}}
 
@@ -335,6 +491,9 @@ def run_chat_turn(
     final_reply_parts: list[str] = []
     had_error = False
     guardrail_triggered = False
+    mutated_this_turn = False
+    fallback_reason: str | None = None
+    execution_mode = "llm"
     read_only_cache: dict[tuple[str, str], dict[str, Any]] = {}
     cache_hits = 0
     tool_calls_used = 0
@@ -347,6 +506,11 @@ def run_chat_turn(
             step_streamed_text: list[str] = []
 
             for pname, model in candidates:
+                allowed, skip_reason = allow_request(pname)
+                if not allowed:
+                    logger.info("Circuit breaker open for %s (%s), skipping.", pname, skip_reason)
+                    fallback_reason = fallback_reason or skip_reason or "circuit_open"
+                    continue
                 try:
                     bound = model.bind_tools(tools)
                     agg: AIMessageChunk | None = None
@@ -360,18 +524,74 @@ def run_chat_turn(
                                 ttft_ms = int((time.perf_counter() - t_start) * 1000)
                             step_streamed_text.append(text_delta)
                             yield {"event": "token", "data": {"text": text_delta}}
+                    record_success(pname)
                     step_msg = agg if agg is not None else AIMessage(content="")
                     step_provider = pname
                     break
                 except Exception as exc:
-                    logger.warning("LLM provider %s failed: %s", pname, exc)
+                    info = record_failure(pname, exc)
+                    fallback_reason = info["reason"]
+                    logger.warning("LLM provider %s failed (%s, circuit=%s): %s", pname, info["reason"], info["status"], exc)
                     last_exc = exc
-                    # Only fall back before tokens leaked, or log clearly
+                    # Only fall back before tokens leaked to the client
                     if step_streamed_text:
                         break
 
             if step_msg is None:
-                raise last_exc or RuntimeError("All LLM providers failed.")
+                # All LLM providers unavailable (429 / timeout / 5xx / open circuits)
+                if mutated_this_turn:
+                    # Mid-turn safety: do NOT replay completed mutations — reload & report current cart
+                    execution_mode = "local_rules"
+                    refreshed_cart = commerce.view_cart(db, user)
+                    yield {
+                        "event": "mode",
+                        "data": {
+                            "execution_mode": "local_rules",
+                            "fallback_used": True,
+                            "fallback_reason": fallback_reason or "providers_unavailable",
+                            "label": "Essential Mode",
+                        },
+                    }
+                    yield {"event": "cart", "data": refreshed_cart}
+                    safe_reply = (
+                        "AI services became temporarily unavailable after updating your cart. "
+                        "No actions were repeated — your current cart has been reloaded"
+                        + (f" (**₹{refreshed_cart['total']}**)." if refreshed_cart.get("items") else ".")
+                        + " You can continue safely in Essential Mode."
+                    )
+                    yield {"event": "token", "data": {"text": safe_reply}}
+                    final_reply_parts = [safe_reply]
+                    provider_used = "local:rules"
+                    if "local:rules" not in providers_used:
+                        providers_used.append("local:rules")
+                    break
+
+                # Cleanly hand off to deterministic tier-3 local rule engine
+                yield from _emit_local_fallback_turn(
+                    db,
+                    user,
+                    session,
+                    user_message,
+                    fallback_reason=fallback_reason or ("providers_error" if last_exc else "circuit_open"),
+                    t_start=t_start,
+                    prior_trace=tool_trace,
+                    prior_providers=providers_used,
+                    prior_in_tok=total_in_tok,
+                    prior_out_tok=total_out_tok,
+                    prior_cost_usd=total_cost_usd,
+                    prior_guardrail=guardrail_triggered,
+                )
+                return
+
+            if _step == 0:
+                yield {
+                    "event": "mode",
+                    "data": {
+                        "execution_mode": "llm",
+                        "fallback_used": step_provider != primary_provider,
+                        "fallback_reason": fallback_reason if step_provider != primary_provider else None,
+                    },
+                }
 
             provider_used = step_provider
             if step_provider not in providers_used:
@@ -439,6 +659,8 @@ def run_chat_turn(
                     # Invalidate read-only cache whenever cart state may have changed
                     if tname in ("add_to_cart", "cancel_order"):
                         read_only_cache.clear()
+                        if res_dict.get("ok"):
+                            mutated_this_turn = True
                     elif tname in _READ_ONLY_TOOLS and res_dict.get("ok"):
                         read_only_cache[cache_key] = sanitized_res
 
@@ -500,42 +722,31 @@ def run_chat_turn(
                 messages.append(ToolMessage(content=json.dumps(sanitized_res), tool_call_id=tid, name=tname))
     except Exception as exc:
         logger.exception("Genie agent turn failed: %s", exc)
+        if not mutated_this_turn and not final_reply_parts:
+            yield from _emit_local_fallback_turn(
+                db,
+                user,
+                session,
+                user_message,
+                fallback_reason=fallback_reason or "providers_error",
+                t_start=t_start,
+                prior_trace=tool_trace,
+                prior_providers=providers_used,
+                prior_in_tok=total_in_tok,
+                prior_out_tok=total_out_tok,
+                prior_cost_usd=total_cost_usd,
+                prior_guardrail=guardrail_triggered,
+            )
+            return
         had_error = True
-        err_msg = f"Sorry, I hit an error while talking to the LLM ({exc}). Please try again."
-        yield {"event": "error", "data": {"message": f"Agent error: {exc}"}}
+        execution_mode = "local_rules"
+        err_msg = "AI services hit a temporary issue. Your cart has been kept safe — please review it and try again."
+        yield {"event": "mode", "data": {"execution_mode": "local_rules", "fallback_used": True, "fallback_reason": "providers_error", "label": "Essential Mode"}}
         yield {"event": "token", "data": {"text": err_msg}}
         final_reply_parts.append(err_msg)
 
     # Persist pending preview/ack state for next turn's trusted confirmation interrupt
-    if preview_data:
-        if preview_data.get("requires_high_value_ack") and preview_data.get("ack_token"):
-            session.pending_ack_token = preview_data["ack_token"]
-            session.pending_confirmation_id = None
-            session.pending_max_total = last_preview_max_total
-            session.pending_summary = preview_data.get("summary")
-            db.commit()
-            yield {
-                "event": "confirmation_required",
-                "data": {
-                    "confirmation_id": None,
-                    "requires_high_value_ack": True,
-                    "summary": preview_data.get("summary"),
-                },
-            }
-        elif preview_data.get("ready_to_place") and preview_data.get("confirmation_id"):
-            session.pending_confirmation_id = preview_data["confirmation_id"]
-            session.pending_ack_token = None
-            session.pending_max_total = last_preview_max_total
-            session.pending_summary = preview_data.get("summary")
-            db.commit()
-            yield {
-                "event": "confirmation_required",
-                "data": {
-                    "confirmation_id": preview_data["confirmation_id"],
-                    "requires_high_value_ack": False,
-                    "summary": preview_data.get("summary"),
-                },
-            }
+    yield from _persist_and_yield_preview(db, session, preview_data, last_preview_max_total)
 
     final_reply = "".join(final_reply_parts).strip()
     if not final_reply:
@@ -543,17 +754,20 @@ def run_chat_turn(
         yield {"event": "token", "data": {"text": final_reply}}
 
     latency_ms = int((time.perf_counter() - t_start) * 1000)
-    fallback_used = any(p != primary_provider for p in providers_used)
+    fallback_used = execution_mode == "local_rules" or any(p != primary_provider for p in providers_used)
     log_structured(
         "agent_turn",
         provider=provider_used,
+        execution_mode=execution_mode,
         providers_used=providers_used,
         tool_calls=len(tool_trace),
         cache_hits=cache_hits,
         latency_ms=latency_ms,
         ttft_ms=ttft_ms,
         fallback_used=fallback_used,
+        fallback_reason=fallback_reason if fallback_used else None,
         guardrail_triggered=guardrail_triggered,
+        llm_cost_usd=round(total_cost_usd, 6),
         cost_usd=round(total_cost_usd, 6),
         status="error" if had_error else "success",
     )
@@ -566,8 +780,10 @@ def run_chat_turn(
             tool_trace=tool_trace,
             meta={
                 "provider": provider_used,
+                "execution_mode": execution_mode,
                 "providers_used": providers_used,
                 "fallback_used": fallback_used,
+                "fallback_reason": fallback_reason if fallback_used else None,
                 "guardrail_triggered": guardrail_triggered,
                 "tool_calls": len(tool_trace),
                 "cache_hits": cache_hits,
@@ -575,6 +791,7 @@ def run_chat_turn(
                 "ttft_ms": ttft_ms,
                 "input_tokens": total_in_tok,
                 "output_tokens": total_out_tok,
+                "llm_cost_usd": round(total_cost_usd, 6),
                 "cost_usd": round(total_cost_usd, 6),
                 "error": had_error,
                 "recommendations": latest_recommendations,
@@ -588,8 +805,10 @@ def run_chat_turn(
         "data": {
             "session_id": session.id,
             "provider": provider_used,
+            "execution_mode": execution_mode,
             "providers_used": providers_used,
             "fallback_used": fallback_used,
+            "fallback_reason": fallback_reason if fallback_used else None,
             "guardrail_triggered": guardrail_triggered,
             "tool_calls": len(tool_trace),
             "cache_hits": cache_hits,
@@ -597,6 +816,7 @@ def run_chat_turn(
             "ttft_ms": ttft_ms,
             "input_tokens": total_in_tok,
             "output_tokens": total_out_tok,
+            "llm_cost_usd": round(total_cost_usd, 6),
             "cost_usd": round(total_cost_usd, 6),
             "error": had_error,
             "requires_confirmation": bool(session.pending_confirmation_id or session.pending_ack_token),
