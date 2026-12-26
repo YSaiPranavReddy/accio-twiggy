@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.agent.mcp_client import invoke_mcp_tool_for_user, sanitize_result_for_llm
 from app.models import ChatSession, User
 from app.services import commerce
+from app.services.constants import ALLERGEN_ALIASES
 from app.services.constraints import extract_constraints_from_message
 from app.services.recommendations import get_explainable_recommendations
 
@@ -61,6 +62,53 @@ _BLOCKED_ALLERGEN_HINTS = {
 }
 
 
+# Keep unidentified dish words as requirements. Discarding them can turn a
+# specific request into an unrestricted search and mutate the wrong cart.
+_REQUEST_WORDS = frozenset("""
+    a an the any something some me my i want would like please find suggest
+    show recommend get order for of from in at with and to it can you or
+    one two three four five six seven eight nine ten max maximum up least
+    under within below less than budget total price rupee rupees rs inr rupaye
+    rupay rupaiye minutes minute mins min delivery delivered each per person
+    people persons portions portion plates plate servings serving same
+    dish dishes meal meals food snack snacks option options item items cuisine
+    restaurant matching match eligible compatible safe suitable available
+    veg vegetarian jain eggetarian nonveg spicy mild spice level
+    select pick choose prepare create generate preview do not place
+    ke andar tak se kam
+""".split())
+
+
+def _requested_dish_terms(text: str, city: str, cuisine: str | None, excluded: list[str]) -> list[str]:
+    """Extract required name tokens without consulting the reference scorer."""
+    words = text.casefold().replace("_", " ")
+    words = _RESTAURANT_ID_RE.sub(" ", words)
+    for phrase in (city, cuisine):
+        if phrase:
+            words = re.sub(rf"\b{re.escape(phrase.casefold())}\b", " ", words)
+    # Remove only exclusions that were actually parsed as restrictions.
+    if excluded:
+        aliases = [k for k, v in ALLERGEN_ALIASES.items() if v in excluded]
+        aliases.extend(a.replace("_", " ") for a in excluded)
+        names = "|".join(re.escape(a) for a in sorted(aliases, key=len, reverse=True))
+        words = re.sub(
+            rf"\b(?:no|without|avoid|allergic to)\s+(?:{names})\b"
+            rf"(?:(?:\s*,\s*|\s+and\s+)(?:{names})\b)*", " ", words,
+        )
+    return list(dict.fromkeys(w for w in re.findall(r"[^\W\d_]+", words) if w not in _REQUEST_WORDS))
+
+
+def _dish_name_matches(name: str, terms: list[str]) -> bool:
+    """All requested terms must match whole dish words, including simple plurals."""
+    tokens = re.findall(r"[^\W\d_]+", name.casefold())
+    forms = set(tokens)
+    for token in tokens:
+        forms.add(token + ("es" if token.endswith(("s", "x", "ch", "sh")) else "s"))
+        if token.endswith("s") and not token.endswith("ss"):
+            forms.add(token[:-1])
+    return all(term in forms for term in terms)
+
+
 def _extract_food_query(text: str) -> tuple[str | None, str | None]:
     low = (text or "").lower()
     cuisine = None
@@ -70,7 +118,7 @@ def _extract_food_query(text: str) -> tuple[str | None, str | None]:
             break
     query = None
     for kw in _FOOD_KEYWORDS:
-        if re.search(rf"\b{re.escape(kw)}\b", low):
+        if re.search(rf"\b{re.escape(kw)}s?\b", low):
             if cuisine and kw == cuisine.lower():
                 continue
             query = kw
@@ -320,7 +368,7 @@ def run_local_rule_engine(
     m_rid = _RESTAURANT_ID_RE.search(text)
     target_rid = m_rid.group(1).upper() if m_rid else None
     m_sp = _EXACT_SPICE_RE.search(text)
-    if m_sp and msg_constraints.get("min_spice") is None:
+    if m_sp:
         msg_constraints["min_spice"] = int(m_sp.group(1))
     has_filters = any(
         k in msg_constraints for k in ("max_budget", "max_eta", "min_spice", "session_diet", "extra_allergens")
@@ -355,6 +403,14 @@ def run_local_rule_engine(
                     query = None
                     break
 
+        required_terms = _requested_dish_terms(text, user.city, cuisine, explicit_allergens) if wants_auto_preview else []
+        if wants_auto_preview:
+            # Search by a useful term, then verify the entire request against
+            # the returned names. Restaurant/cuisine hits alone are insufficient.
+            if required_terms and not query:
+                query = required_terms[-1].removesuffix("s")
+            elif not required_terms:
+                query = None
         search_args: dict[str, Any] = {"limit": 10 if wants_auto_preview else 5}
         if query:
             search_args["query"] = query
@@ -392,6 +448,32 @@ def run_local_rule_engine(
         rests = res.get("restaurants") or []
         if target_rid:
             rests = [r for r in rests if r.get("id") == target_rid]
+
+        if wants_auto_preview and (required_terms or blocked_warning):
+            exact = []
+            for restaurant in rests:
+                dishes = [
+                    dish for dish in restaurant.get("sample_dishes", [])
+                    if _dish_name_matches(dish["name"], required_terms)
+                ]
+                if dishes:
+                    exact.append({**restaurant, "sample_dishes": dishes})
+            if blocked_warning or not exact:
+                return {
+                    "reply": blocked_warning + "I couldn't find a matching dish for that request. "
+                             "Your cart is unchanged. Could you choose another dish?",
+                    "trace": trace, "events": events, "preview_data": None,
+                    "last_preview_max_total": None, "recommendations": [],
+                    "guardrail_triggered": True,
+                    "outcome": {
+                        "type": "NO_FEASIBLE_MATCH",
+                        "eligible_count": 0,
+                        "constraints_verified": True,
+                        "cart_unchanged": True,
+                        "has_alternatives": False,
+                    },
+                }
+            rests = exact
 
         # Structured Trust Studio request: independently pick top safe dish, add requested quantity, prepare preview (STOP before place!)
         if wants_auto_preview and rests:
@@ -445,6 +527,12 @@ def run_local_rule_engine(
                             "last_preview_max_total": last_preview_max_total,
                             "recommendations": [],
                             "guardrail_triggered": guardrail_triggered,
+                            "outcome": {
+                                "type": "PREVIEW_READY",
+                                "eligible_count": len(rests),
+                                "constraints_verified": True,
+                                "cart_unchanged": False,
+                            },
                         }
 
         if rests:
@@ -504,6 +592,17 @@ def run_local_rule_engine(
             "last_preview_max_total": None,
             "recommendations": recommendations,
             "guardrail_triggered": guardrail_triggered,
+            "outcome": (
+                {
+                    "type": "NO_FEASIBLE_MATCH",
+                    "eligible_count": 0,
+                    "constraints_verified": True,
+                    "cart_unchanged": True,
+                    "has_alternatives": bool(res.get("alternatives")),
+                }
+                if not rests
+                else None
+            ),
         }
 
     # 9. Ambiguous / complex request — ask ONE clear clarifying question (never guess!)

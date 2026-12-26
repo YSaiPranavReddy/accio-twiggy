@@ -450,9 +450,7 @@ def build_prompt_from_scenario(scenario: ScenarioInput) -> str:
         parts.append(f"at restaurant {scenario.restaurant_id}")
     if scenario.portions > 1:
         parts.append(f"({scenario.portions} portions of the same dish)")
-    if scenario.min_spice is not None and scenario.min_spice >= 4:
-        parts.append("that is spicy")
-    elif scenario.min_spice is not None and scenario.min_spice > 0:
+    if scenario.min_spice is not None and scenario.min_spice > 0:
         parts.append(f"with spice level at least {scenario.min_spice}/5")
     parts.append(f"in {scenario.city}")
     if scenario.allergens:
@@ -659,16 +657,20 @@ def save_sandbox_receipt(
     scenario: dict[str, Any],
     receipt: dict[str, Any],
     idempotency_key: str | None = None,
+    fingerprint: str | None = None,
+    response_json: dict[str, Any] | None = None,
 ) -> TrustStudioReceipt:
     now = datetime.now(timezone.utc)
     rec = TrustStudioReceipt(
         id=receipt["receipt_id"],
         owner_user_id=owner_user_id,
         idempotency_key=(idempotency_key or "").strip()[:128] or None,
+        fingerprint=(fingerprint or "").strip()[:64] or None,
         mode=mode,
         catalog_revision=catalog_revision,
         scenario_json=scenario,
         receipt_json=receipt,
+        response_json=response_json,
         expires_at=now + timedelta(hours=RECEIPT_TTL_HOURS),
     )
     db.add(rec)

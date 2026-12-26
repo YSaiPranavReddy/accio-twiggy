@@ -509,6 +509,7 @@ def _emit_local_fallback_turn(
                 "error": False,
                 "recommendations": local_out["recommendations"],
                 "execution_timeline": exec_timeline,
+                "structured_outcome": local_out.get("outcome"),
             },
         )
     )
@@ -540,6 +541,7 @@ def _emit_local_fallback_turn(
             "requires_confirmation": bool(session.pending_confirmation_id or session.pending_ack_token),
             "requires_high_value_ack": bool(session.pending_ack_token),
             "execution_timeline": exec_timeline,
+            "structured_outcome": local_out.get("outcome"),
         },
     }
 
@@ -672,7 +674,7 @@ def run_chat_turn(
                     step_provider = pname
                     break
                 except Exception as exc:
-                    if "Injected" in str(exc) or "Chaos Mode" in str(exc):
+                    if getattr(exc, "is_injected_fault", False):
                         injected_failures += 1
                         model_attempts = max(0, model_attempts - 1)
                     else:

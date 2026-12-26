@@ -9,7 +9,11 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 
-class _InjectedFaultError(RuntimeError):
+class InjectedFaultError(RuntimeError):
+    """Typed marker exception raised exclusively by request-local Chaos fault hooks."""
+
+    is_injected_fault: bool = True
+
     def __init__(self, msg: str, status_code: int = 503):
         super().__init__(msg)
         self.status_code = status_code
@@ -22,8 +26,9 @@ class _InjectedFaultBound:
 
     def stream(self, _messages):
         if self.event == "slow_provider":
-            raise TimeoutError(f"Injected timeout at {self.provider} boundary (Chaos Mode)")
-        raise _InjectedFaultError(f"Injected 503 unavailable at {self.provider} boundary (Chaos Mode)", status_code=503)
+            err = InjectedFaultError(f"Injected timeout at {self.provider} boundary", status_code=504)
+            raise err
+        raise InjectedFaultError(f"Injected 503 unavailable at {self.provider} boundary", status_code=503)
 
 
 class _InjectedFaultModel:

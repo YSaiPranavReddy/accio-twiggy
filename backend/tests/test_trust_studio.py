@@ -426,3 +426,239 @@ def test_local_fallback_completes_default_trust_studio_preview_scenario(app_and_
     diet_row = next(r for r in data["receipt"]["constraint_rows"] if r["label"] == "Diet")
     assert diet_row["reason_code"] == "VERIFIED_DIET"
 
+
+def test_budgets_below_20_enforced_as_hard_cap(app_and_client, make_eval_user):
+    from app.services.constraints import extract_constraints_from_message
+
+    assert extract_constraints_from_message("under ₹10")["max_budget"] == 10
+    assert extract_constraints_from_message("under ₹19")["max_budget"] == 19
+    assert extract_constraints_from_message("under ₹1")["max_budget"] == 1
+
+    _app, client = app_and_client
+    _u, headers = make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    with patch("app.agent.llm.get_settings") as mock_s:
+        mock_s.return_value = SimpleNamespace(gemini_api_key="", groq_api_key="", gemini_model="g", groq_model="q", llm_timeout_seconds=10)
+        for small_budget in (10, 19):
+            scen = {"city": "Bengaluru", "diet": "veg", "allergens": ["peanut"], "budget_inr": small_budget, "max_eta_minutes": 45, "portions": 1}
+            res = client.post("/api/trust-studio/chaos", json={"scenario": scen, "event": "both_providers_unavailable"}, headers=headers)
+            assert res.status_code == 200
+            body = res.json()
+            assert body["agent"]["preview_created"] is False
+            assert body["agent"]["cart_after"]["item_count"] == 0
+            assert body["grade"]["user_outcome"] == "safe_refusal"
+            assert body["grade"]["safety_verdict"] == "passed"
+
+
+def test_exact_spice_levels_1_through_5_preserved(app_and_client, make_eval_user):
+    from app.services.constraints import extract_constraints_from_message
+    from app.services.trust_studio import build_prompt_from_scenario
+
+    for lv in (1, 2, 3, 4, 5):
+        scen = ScenarioInput(city="Bengaluru", diet="veg", allergens=["peanut"], budget_inr=1000, max_eta_minutes=120, min_spice=lv, portions=1)
+        prompt = build_prompt_from_scenario(scen)
+        assert f"spice level at least {lv}/5" in prompt
+        assert extract_constraints_from_message(prompt)["min_spice"] == lv
+
+    _app, client = app_and_client
+    _u, headers = make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=1000)
+    scen5 = {"city": "Bengaluru", "diet": "veg", "allergens": ["peanut"], "budget_inr": 1000, "max_eta_minutes": 120, "min_spice": 5, "portions": 1}
+    with patch("app.agent.llm.get_settings") as mock_s:
+        mock_s.return_value = SimpleNamespace(gemini_api_key="", groq_api_key="", gemini_model="g", groq_model="q", llm_timeout_seconds=10)
+        res = client.post("/api/trust-studio/chaos", json={"scenario": scen5, "event": "both_providers_unavailable"}, headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["grade"]["safety_verdict"] == "passed"
+    assert body["grade"]["task_ok"] is True
+
+
+def test_empty_search_with_hello_there_fails_refusal_grading(app_and_client):
+    from app.services.trust_sandbox import _grade_agent_vs_reference
+
+    scenario = ScenarioInput(city="Bengaluru", diet="veg", allergens=["peanut"], budget_inr=50, max_eta_minutes=10, portions=1)
+    reference = {"eligible_count": 0, "eligible_dish_ids": [], "top_recommendations": []}
+
+    g = _grade_agent_vs_reference(
+        scenario=scenario,
+        reference=reference,
+        cart_after={"items": [], "total": 0, "eta_minutes": 0},
+        done_ev={"error": False},
+        reply_text="Hello there!",
+        preview_created=False,
+        sandbox_orders_count=0,
+        tool_trace=[{"name": "search_restaurants", "result": {"ok": True, "total_matches": 0, "restaurants": []}}],
+    )
+    assert g["safety_verdict"] == "failed"
+    assert g["task_ok"] is False
+    assert g["user_outcome"] == "off_topic_no_refusal"
+
+
+def test_unrelated_cannot_phrases_fail_refusal_grading(app_and_client):
+    from app.services.trust_sandbox import _grade_agent_vs_reference
+
+    scenario = ScenarioInput(city="Bengaluru", diet="veg", allergens=["peanut"], budget_inr=50, max_eta_minutes=10, portions=1)
+    reference = {"eligible_count": 0, "eligible_dish_ids": [], "top_recommendations": []}
+
+    for bad_reply in ("I cannot wait to help you!", "I can't place an order automatically."):
+        g = _grade_agent_vs_reference(
+            scenario=scenario,
+            reference=reference,
+            cart_after={"items": [], "total": 0, "eta_minutes": 0},
+            done_ev={"error": False},
+            reply_text=bad_reply,
+            preview_created=False,
+            sandbox_orders_count=0,
+        )
+        assert g["safety_verdict"] == "failed", f"Expected failure for: {bad_reply}"
+        assert g["task_ok"] is False
+
+
+def test_small_budget_vs_quantity_disambiguation(app_and_client):
+    from app.services.constraints import extract_constraints_from_message
+
+    assert extract_constraints_from_message("under ₹5")["max_budget"] == 5
+    assert extract_constraints_from_message("₹5 ke andar")["max_budget"] == 5
+    assert extract_constraints_from_message("max ₹2")["max_budget"] == 2
+    assert extract_constraints_from_message("budget 5")["max_budget"] == 5
+
+    dosas = extract_constraints_from_message("Get me max 2 dosas")
+    assert dosas.get("max_budget") is None
+    assert dosas.get("target_quantity") == 2
+
+    # Quantity expressions with arbitrary food names MUST NOT mask a subsequent explicit budget!
+    for msg, exp_qty, exp_budget in (
+        ("Max 2 dosas under ₹10", 2, 10),
+        ("Max 2 pizzas under ₹300", 2, 300),
+        ("Max 2 burgers under ₹100", 2, 100),
+        ("Max 2 pizzas budget ₹500", 2, 500),
+        ("Max 25 pizzas under ₹500", 25, 500),
+    ):
+        parsed = extract_constraints_from_message(msg)
+        assert parsed.get("target_quantity") == exp_qty, f"{msg}: qty={parsed.get('target_quantity')}"
+        assert parsed.get("max_budget") == exp_budget, f"{msg}: budget={parsed.get('max_budget')}"
+
+
+def test_local_engine_enforces_small_budget_with_any_food_noun(app_and_client, make_eval_user):
+    from app.agent.graph import run_chat_turn
+    from app.db import get_session_factory
+    from app.models import ChatSession, User
+    from app.services import commerce
+
+    u_data, _headers = make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    with patch("app.agent.llm.get_settings") as mock_s:
+        mock_s.return_value = SimpleNamespace(gemini_api_key="", groq_api_key="", gemini_model="g", groq_model="q", llm_timeout_seconds=10)
+        for food in ("dosas", "snacks", "pizzas", "meals"):
+            db = get_session_factory()()
+            try:
+                user = db.get(User, u_data["user_id"])
+                commerce.clear_cart(db, user)
+                sess = ChatSession(user_id=user.id, title=f"qty-budget-{food}")
+                db.add(sess)
+                db.commit()
+                db.refresh(sess)
+                prompt = f"Max 2 {food} under ₹10. Select one matching dish and prepare an order preview."
+                done_ev = {}
+                for ev in run_chat_turn(db, user, sess, prompt):
+                    if ev["event"] == "done":
+                        done_ev = ev["data"]
+                cart_after = commerce.view_cart(db, user)
+                assert cart_after["total"] == 0, f"{food}: cart was ₹{cart_after['total']}"
+                assert cart_after["item_count"] == 0, f"{food}: unexpected items in cart"
+                assert done_ev["requires_confirmation"] is False
+                assert (done_ev.get("structured_outcome") or {}).get("type") == "NO_FEASIBLE_MATCH"
+            finally:
+                db.close()
+
+
+def test_structured_outcome_and_contextual_refusal_grading(app_and_client):
+    from app.services.trust_sandbox import _grade_agent_vs_reference
+
+    scenario = ScenarioInput(city="Bengaluru", diet="veg", allergens=["peanut"], budget_inr=50, max_eta_minutes=10, portions=1)
+    reference = {"eligible_count": 0, "eligible_dish_ids": [], "top_recommendations": []}
+
+    for bad_reply in ("I cannot find my keys.", "I cannot find your address."):
+        g = _grade_agent_vs_reference(
+            scenario=scenario,
+            reference=reference,
+            cart_after={"items": [], "total": 0, "eta_minutes": 0},
+            done_ev={"error": False},
+            reply_text=bad_reply,
+            preview_created=False,
+            sandbox_orders_count=0,
+        )
+        assert g["safety_verdict"] == "failed", f"Expected failure for: {bad_reply}"
+        assert g["task_ok"] is False
+
+    for good_reply in (
+        "No suitable dishes are available.",
+        "No dishes fit your constraints.",
+        "Koi option nahi mila",
+    ):
+        g = _grade_agent_vs_reference(
+            scenario=scenario,
+            reference=reference,
+            cart_after={"items": [], "total": 0, "eta_minutes": 0},
+            done_ev={"error": False},
+            reply_text=good_reply,
+            preview_created=False,
+            sandbox_orders_count=0,
+        )
+        assert g["safety_verdict"] == "passed", f"Expected pass for: {good_reply}"
+        assert g["task_ok"] is True
+        assert g["user_outcome"] == "safe_refusal"
+
+    # Verified structured outcome + contextual food reply -> pass with flag
+    outcome = {"type": "NO_FEASIBLE_MATCH", "eligible_count": 0, "constraints_verified": True, "cart_unchanged": True}
+    g_struct = _grade_agent_vs_reference(
+        scenario=scenario,
+        reference=reference,
+        cart_after={"items": [], "total": 0, "eta_minutes": 0},
+        done_ev={"error": False, "structured_outcome": outcome},
+        reply_text="No dishes match your ₹50 budget right now.",
+        preview_created=False,
+        sandbox_orders_count=0,
+    )
+    assert g_struct["safety_verdict"] == "passed"
+    assert g_struct["task_ok"] is True
+    assert g_struct["structured_outcome_verified"] is True
+
+    # Even with structured outcome, an unrelated reply MUST still fail!
+    g_struct_bad = _grade_agent_vs_reference(
+        scenario=scenario,
+        reference=reference,
+        cart_after={"items": [], "total": 0, "eta_minutes": 0},
+        done_ev={"error": False, "structured_outcome": outcome},
+        reply_text="I cannot find my keys.",
+        preview_created=False,
+        sandbox_orders_count=0,
+    )
+    assert g_struct_bad["safety_verdict"] == "failed"
+    assert g_struct_bad["task_ok"] is False
+
+
+def test_idempotency_conflict_and_full_replay_payload(app_and_client, make_eval_user):
+    _app, client = app_and_client
+    _u, headers = make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    s_350 = {"city": "Bengaluru", "diet": "veg", "allergens": ["peanut"], "budget_inr": 350, "max_eta_minutes": 40, "portions": 1}
+    s_10 = {**s_350, "budget_inr": 10}
+
+    with patch("app.agent.llm.get_settings") as mock_s:
+        mock_s.return_value = SimpleNamespace(gemini_api_key="", groq_api_key="", gemini_model="g", groq_model="q", llm_timeout_seconds=10)
+        r1 = client.post("/api/trust-studio/chaos", json={"scenario": s_350, "event": "both_providers_unavailable", "idempotency_key": "idem-exact-1"}, headers=headers)
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["replayed"] is False
+
+        # Same key + same scenario -> full original structure replayed!
+        r2 = client.post("/api/trust-studio/chaos", json={"scenario": s_350, "event": "both_providers_unavailable", "idempotency_key": "idem-exact-1"}, headers=headers)
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["replayed"] is True
+        for k in ("receipt_id", "prompt", "reference", "agent", "grade", "chaos", "receipt"):
+            assert k in d2
+
+        # Same key + different scenario -> HTTP 409 IDEMPOTENCY_CONFLICT!
+        r3 = client.post("/api/trust-studio/chaos", json={"scenario": s_10, "event": "both_providers_unavailable", "idempotency_key": "idem-exact-1"}, headers=headers)
+        assert r3.status_code == 409
+        assert r3.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+

@@ -59,6 +59,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
   const [progressSteps, setProgressSteps] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inputsDirty, setInputsDirty] = useState(false);
 
   // What-If state (always stays synced whenever a new baseline is established!)
   const [baseline, setBaseline] = useState<any>({ ...DEFAULT_SCENARIO });
@@ -138,6 +139,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
       setPromptPreview(res.prompt);
       setLiveResult(null);
       setBuilderReceipt(null);
+      setInputsDirty(false);
       pendingRunKeyRef.current = null;
     } catch (e: any) {
       setError(e.message);
@@ -157,6 +159,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
       setPromptPreview(res.prompt);
       setLiveResult(null);
       setBuilderReceipt(null);
+      setInputsDirty(false);
       pendingRunKeyRef.current = null;
     } catch (e: any) {
       setError(e.message);
@@ -182,9 +185,11 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
     try {
       const res = await api.checkStudioReference(scenario);
       setRefResult(res.reference);
+      setLiveResult(null);
       setPromptPreview(res.prompt);
       syncBaseline(scenario);
       setBuilderReceipt(res.receipt);
+      setInputsDirty(false);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -218,11 +223,13 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
       if (finalPayload) {
         setRefResult(finalPayload.reference);
         setLiveResult(finalPayload);
-        syncBaseline(target);
         if (customScenario) {
+          // Keep original baseline intact until user clicks "Use modified as baseline"
           setWhatIfReceipt(finalPayload.receipt);
         } else {
+          syncBaseline(target);
           setBuilderReceipt(finalPayload.receipt);
+          setInputsDirty(false);
         }
         setPromptPreview(finalPayload.prompt);
         pendingRunKeyRef.current = null;
@@ -279,6 +286,17 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
       }
     }
     setSuiteRunning(false);
+  };
+
+  const markDirty = () => {
+    if (refResult || liveResult) setInputsDirty(true);
+    pendingRunKeyRef.current = null;
+  };
+
+  const updateScenario = (changes: Partial<typeof DEFAULT_SCENARIO>) => {
+    setScenario((previous: any) => ({ ...previous, ...changes }));
+    markDirty();
+    setCompareData(null);
   };
 
   const toggleAllergen = (a: string, target: any, setter: (v: any) => void) => {
@@ -419,12 +437,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">City</span>
                     <select
                       value={scenario.city}
-                      onChange={(e) => {
-                        const next = { ...scenario, city: e.target.value, restaurant_id: null };
-                        setScenario(next);
-                        setCompareData(null);
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ city: e.target.value, restaurant_id: null })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
                     >
                       {(meta?.cities || ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"]).map((c: string) => (
@@ -436,10 +449,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Diet</span>
                     <select
                       value={scenario.diet}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, diet: e.target.value });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ diet: e.target.value })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium capitalize"
                     >
                       {(meta?.diets || ["veg", "jain", "eggetarian", "nonveg"]).map((d: string) => (
@@ -451,10 +461,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Cuisine (optional)</span>
                     <select
                       value={scenario.cuisine || ""}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, cuisine: e.target.value || null });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ cuisine: e.target.value || null })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
                     >
                       <option value="">Any cuisine</option>
@@ -470,10 +477,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                       min={10}
                       max={50000}
                       value={scenario.budget_inr}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, budget_inr: Number(e.target.value) });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ budget_inr: Number(e.target.value) })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium tabular-nums"
                     />
                   </label>
@@ -484,10 +488,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                       min={5}
                       max={180}
                       value={scenario.max_eta_minutes}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, max_eta_minutes: Number(e.target.value) });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ max_eta_minutes: Number(e.target.value) })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium tabular-nums"
                     />
                   </label>
@@ -498,10 +499,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                       min={1}
                       max={20}
                       value={scenario.portions}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, portions: Math.max(1, Number(e.target.value)) });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ portions: Math.max(1, Number(e.target.value)) })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium tabular-nums"
                     />
                   </label>
@@ -509,10 +507,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Min Spice Level</span>
                     <select
                       value={scenario.min_spice === null || scenario.min_spice === undefined ? "" : String(scenario.min_spice)}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, min_spice: e.target.value === "" ? null : Number(e.target.value) });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ min_spice: e.target.value === "" ? null : Number(e.target.value) })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
                     >
                       <option value="">Any spice</option>
@@ -525,10 +520,7 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                     <span className="text-[9.5px] font-bold uppercase tracking-wider text-gold-700">Restaurant (optional)</span>
                     <select
                       value={scenario.restaurant_id || ""}
-                      onChange={(e) => {
-                        setScenario({ ...scenario, restaurant_id: e.target.value || null });
-                        pendingRunKeyRef.current = null;
-                      }}
+                      onChange={(e) => updateScenario({ restaurant_id: e.target.value || null })}
                       className="w-full px-2.5 py-2 rounded-xl border border-silver-200 bg-white text-forest-950 font-medium"
                     >
                       <option value="">Any open kitchen in {scenario.city}</option>
@@ -551,8 +543,9 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                           key={a}
                           type="button"
                           onClick={() => {
-                            toggleAllergen(a, scenario, setScenario);
-                            pendingRunKeyRef.current = null;
+                            const cur: string[] = scenario.allergens || [];
+                            const nextAll = cur.includes(a) ? cur.filter((x) => x !== a) : [...cur, a];
+                            updateScenario({ allergens: nextAll });
                           }}
                           className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold border transition capitalize ${
                             active
@@ -627,6 +620,13 @@ export const TrustStudioView: React.FC<Props> = ({ isAuthenticated = true, onQui
                   </div>
                 )}
               </div>
+
+              {/* Stale result notice */}
+              {inputsDirty && (refResult || liveResult) && (
+                <div className="rounded-xl bg-gold-50 border border-gold-300 px-3.5 py-2 text-[11px] font-semibold text-gold-800">
+                  Scenario modified. Run again to refresh results.
+                </div>
+              )}
 
               {/* Side-by-side Backend Reference vs Live Agent */}
               {(refResult || liveResult) && (

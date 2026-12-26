@@ -120,6 +120,8 @@ def init_db() -> None:
         ("carts", "source_group_id", "VARCHAR(36)"),
         ("group_order_items", "owner_token_hash", "VARCHAR(64)"),
         ("orders", "decision_receipt", col_type),
+        ("trust_studio_receipts", "fingerprint", "VARCHAR(64)"),
+        ("trust_studio_receipts", "response_json", col_type),
     ]
     for tbl, col, ctype in migrations:
         if tbl in table_names:
