@@ -4,8 +4,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Mic,
-  MicOff,
   Send,
   ShieldAlert,
   Sparkles,
@@ -13,6 +11,7 @@ import {
   Volume2,
   VolumeX,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -93,25 +92,25 @@ const ToolTraceBlock: React.FC<{ trace: ToolTraceEntry[] }> = ({ trace }) => {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-500 hover:text-brand-600 bg-stone-100 hover:bg-brand-50 px-2.5 py-1 rounded-full transition"
+        className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold text-silver-600 hover:text-forest-900 bg-white border border-silver-200 hover:border-gold-400/70 px-2.5 py-1 rounded-full transition"
       >
-        <Wrench className="w-3 h-3" />
+        <Wrench className="w-3 h-3 text-gold-600" />
         {trace.length} MCP tool call{trace.length > 1 ? "s" : ""}
         {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
       </button>
       {open && (
-        <div className="mt-2 space-y-1.5 bg-stone-950 text-stone-100 rounded-xl p-3 text-[11px] font-mono overflow-x-auto">
+        <div className="mt-2 space-y-1.5 bg-forest-950 border border-gold-400/30 text-silver-100 rounded-xl p-3 text-[11px] font-mono overflow-x-auto shadow-soft">
           {trace.map((t, idx) => (
-            <div key={idx} className="border-b border-stone-800 last:border-0 pb-2 last:pb-0">
-              <div className="flex items-center justify-between gap-2 text-amber-300 font-semibold">
+            <div key={idx} className="border-b border-forest-800 last:border-0 pb-2 last:pb-0">
+              <div className="flex items-center justify-between gap-2 text-gold-300 font-semibold">
                 <span>
                   {t.pending ? "⏳ " : "✓ "}
                   {t.name}({JSON.stringify(t.args)})
                 </span>
-                {t.latency_ms !== undefined && <span className="text-stone-400">{t.latency_ms}ms</span>}
+                {t.latency_ms !== undefined && <span className="text-silver-400">{t.latency_ms}ms</span>}
               </div>
               {t.result && (
-                <pre className="text-stone-300/90 mt-1 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                <pre className="text-silver-300/90 mt-1 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
                   {JSON.stringify(t.result, null, 2)}
                 </pre>
               )}
@@ -127,19 +126,19 @@ export const OrderCardInline: React.FC<{ order: OrderData; onCancel?: (id: strin
   const stages = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
   const isCancelled = order.status === "CANCELLED";
   return (
-    <div className="mt-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm space-y-3">
+    <div className="mt-3 rounded-2xl border border-gold-300/70 bg-[#fdfcf9] p-4 shadow-soft space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-xs font-semibold text-ink-500 uppercase tracking-wide">Live Order Status</p>
-          <p className="text-sm font-bold text-ink-900">{order.restaurant_name}</p>
+          <p className="text-[9.5px] font-bold text-gold-700 uppercase tracking-[0.18em]">Live Order Status</p>
+          <p className="font-serif text-xl font-semibold text-forest-950 leading-tight mt-0.5">{order.restaurant_name}</p>
         </div>
         <span
-          className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
+          className={`text-[10px] font-bold tracking-[0.1em] uppercase px-2.5 py-1 rounded-full ${
             isCancelled
-              ? "bg-red-50 text-red-700"
+              ? "bg-[#faf0f0] border border-[#e3c3c3] text-[#8c2d2d]"
               : order.status === "DELIVERED"
-                ? "bg-emerald-50 text-emerald-700"
-                : "bg-brand-50 text-brand-600"
+                ? "bg-forest-900 border border-gold-400/60 text-gold-200"
+                : "bg-gold-50 border border-gold-300 text-gold-700"
           }`}
         >
           {order.status.replace(/_/g, " ")}
@@ -148,15 +147,15 @@ export const OrderCardInline: React.FC<{ order: OrderData; onCancel?: (id: strin
 
       {!isCancelled && (
         <div>
-          <div className="h-2 bg-stone-100 rounded-full overflow-hidden">
+          <div className="h-1.5 bg-silver-200 rounded-full overflow-hidden">
             <div
-              className="h-full bg-gradient-to-r from-brand-400 to-brand-600 transition-all duration-500"
+              className="h-full bg-forest-800 transition-all duration-500"
               style={{ width: `${Math.max(8, order.progress_pct)}%` }}
             />
           </div>
-          <div className="flex justify-between mt-1.5 text-[9px] font-semibold text-ink-500">
+          <div className="flex justify-between mt-1.5 text-[9px] font-semibold tracking-wider uppercase text-silver-400">
             {stages.map((s) => (
-              <span key={s} className={order.status === s ? "text-brand-600 font-bold" : ""}>
+              <span key={s} className={order.status === s ? "text-forest-900 font-bold" : ""}>
                 {s.replace(/_/g, " ").slice(0, 9)}
               </span>
             ))}
@@ -164,14 +163,17 @@ export const OrderCardInline: React.FC<{ order: OrderData; onCancel?: (id: strin
         </div>
       )}
 
-      <div className="flex items-center justify-between text-xs text-ink-500 pt-1 border-t border-stone-100">
-        <span>
-          ₹{order.total} · {isCancelled ? "Cancelled" : `ETA ~${order.remaining_eta_minutes} min`}
+      <div className="flex items-center justify-between text-xs text-silver-600 pt-2 border-t border-silver-100 tabular-nums">
+        <span className="font-semibold text-forest-900">
+          ₹{order.total} ·{" "}
+          <span className="text-silver-500 font-medium">
+            {isCancelled ? "Cancelled" : `ETA ~${order.remaining_eta_minutes} min`}
+          </span>
         </span>
         {order.can_cancel && onCancel && (
           <button
             onClick={() => onCancel(order.order_id)}
-            className="text-red-600 hover:underline font-semibold"
+            className="text-[#8c2d2d] hover:underline font-semibold text-[11px]"
           >
             Cancel Order
           </button>
@@ -197,8 +199,8 @@ export const ChatView: React.FC<Props> = ({
     recommendations: RecommendationCard[];
   } | null>(null);
   const [input, setInput] = useState("");
+  const [showTodPicks, setShowTodPicks] = useState(false);
   const [streaming, setStreaming] = useState(false);
-  const [listening, setListening] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const abortRefs = useRef<AbortController[]>([]);
@@ -459,29 +461,7 @@ export const ChatView: React.FC<Props> = ({
     }
   };
 
-  const toggleVoice = () => {
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      alert("Voice input requires Chrome or Edge (Web Speech API).");
-      return;
-    }
-    if (listening) {
-      setListening(false);
-      return;
-    }
-    const rec = new SR();
-    rec.lang = "en-IN";
-    rec.interimResults = false;
-    setListening(true);
-    rec.onresult = (e: any) => {
-      const transcript = e.results?.[0]?.[0]?.transcript;
-      if (transcript) setInput(transcript);
-      setListening(false);
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    rec.start();
-  };
+  const cleanPicksLabel = (raw: string) => raw.replace(/\s*right\s+now\s*/gi, "").trim();
 
   return (
     <div className="flex flex-col h-full">
@@ -498,70 +478,65 @@ export const ChatView: React.FC<Props> = ({
 
       <div className="flex-1 overflow-y-auto scrollbar-thin px-4 md:px-6 py-5 space-y-5">
         {messages.length === 0 ? (
-          <div className="max-w-3xl mx-auto py-8 text-center">
-            <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-brand-500 via-orange-500 to-amber-500 text-white flex items-center justify-center mx-auto mb-5 shadow-glow">
-              <Sparkles className="w-8 h-8" />
-            </div>
-            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight text-ink-900">
-              What are you craving in {user.city}?
+          <div className="max-w-3xl mx-auto py-10 md:py-14 text-center animate-fade-up">
+            <h2 className="font-serif text-4xl md:text-[46px] font-medium tracking-[-0.015em] text-forest-950 leading-tight">
+              What may I prepare in{" "}
+              <span className="relative inline-block italic text-gold-600 pb-0.5">
+                {user.city}
+                <span className="absolute left-0 right-0 bottom-0 h-[2.5px] bg-gradient-to-r from-forest-900 via-forest-700 to-silver-400/80 rounded-full" />
+              </span>
+              ?
             </h2>
-            <p className="text-sm text-ink-500 mt-2.5 max-w-lg mx-auto leading-relaxed">
-              Every recommendation is filtered by your{" "}
-              <span className="font-bold text-emerald-700 capitalize">{user.diet}</span> diet
+            <p className="text-xs text-silver-500 mt-3 max-w-md mx-auto leading-relaxed">
+              Enforcing{" "}
+              <span className="font-semibold text-forest-800 capitalize">{user.diet}</span> diet
               {user.allergens.length > 0 ? (
                 <>
                   {" "}
-                  and blocks{" "}
-                  <span className="font-bold text-red-600">{user.allergens.map((a) => a.replace("_", " ")).join(", ")}</span>
+                  &amp; excluding{" "}
+                  <span className="font-semibold text-forest-800">
+                    {user.allergens.map((a) => a.replace("_", " ")).join(", ")}
+                  </span>
                 </>
               ) : null}
-              . Orders always wait for your confirmation.
+              . Orders always await your confirmation.
             </p>
+
+            {/* High-visibility button for Weather / Location / Time-of-Day picks */}
+            {todSuggestion && todSuggestion.recommendations.length > 0 && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowTodPicks(true)}
+                  className="group inline-flex items-center gap-2.5 px-5 py-2.5 rounded-full bg-forest-900 hover:bg-forest-800 border border-gold-400/70 text-gold-200 text-xs font-semibold tracking-wide shadow-glow transition active:scale-[0.98]"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-gold-300" />
+                  <span>{cleanPicksLabel(todSuggestion.label)}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-gold-400/20 border border-gold-300/40 text-[10px] font-bold text-gold-200">
+                    View {todSuggestion.recommendations.length} Picks
+                  </span>
+                </button>
+              </div>
+            )}
+
             <div className="grid sm:grid-cols-2 gap-2.5 mt-7 text-left max-w-2xl mx-auto">
               {STARTER_PROMPTS.map((p) => (
                 <button
                   key={p}
                   onClick={() => sendMessage(p)}
-                  className="group px-4 py-3 rounded-2xl bg-white border border-stone-200/90 hover:border-brand-300 hover:bg-brand-50/40 hover:-translate-y-0.5 text-xs font-semibold text-ink-700 transition-all text-left shadow-soft hover:shadow-card flex items-center justify-between gap-2"
+                  className="group px-4 py-3 rounded-xl bg-white border border-silver-200 hover:border-gold-400 hover:bg-gold-50/50 text-xs font-medium text-forest-900 transition-all text-left shadow-soft flex items-center justify-between gap-2"
                 >
                   <span>“{p}”</span>
-                  <span className="text-brand-400 opacity-0 group-hover:opacity-100 transition text-sm shrink-0">→</span>
+                  <span className="text-gold-600 opacity-0 group-hover:opacity-100 transition text-sm shrink-0">→</span>
                 </button>
               ))}
             </div>
-
-            {todSuggestion && todSuggestion.recommendations.length > 0 && (
-              <div className="mt-8 text-left bg-gradient-to-br from-orange-50/80 to-amber-50/40 border border-orange-100 rounded-2xl p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <p className="text-xs font-extrabold text-brand-700">
-                    {todSuggestion.label}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => sendMessage(todSuggestion.suggested_prompt)}
-                    className="text-[11px] font-bold text-brand-600 hover:underline"
-                  >
-                    Ask Genie →
-                  </button>
-                </div>
-                <RecommendationCards
-                  cards={todSuggestion.recommendations}
-                  onAddToCart={async (card) => {
-                    const updated = await api.setCartItem(card.dish_id, card.quantity || 1);
-                    onCartUpdate(updated);
-                  }}
-                  onShowAlternatives={(card) => {
-                    sendMessage(`Show me safe alternatives to ${card.dish_name}`);
-                  }}
-                />
-              </div>
-            )}
           </div>
         ) : (
           messages.map((m) => (
             <div key={m.id} className={`flex gap-3 ${m.role === "user" ? "justify-end" : "justify-start"}`}>
               {m.role === "assistant" && (
-                <div className="w-8 h-8 rounded-xl bg-brand-500 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
+                <div className="w-8 h-8 rounded-lg bg-forest-900 border border-gold-400/50 text-gold-300 flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
                   <Bot className="w-4 h-4" />
                 </div>
               )}
@@ -570,38 +545,38 @@ export const ChatView: React.FC<Props> = ({
                 <div
                   className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                     m.role === "user"
-                      ? "bg-ink-900 text-white rounded-tr-sm"
-                      : "bg-white border border-stone-200/80 text-ink-900 rounded-tl-sm shadow-sm"
+                      ? "bg-forest-900 border border-gold-400/35 text-[#f6f5f0] rounded-tr-sm shadow-soft"
+                      : "bg-white border border-silver-200 text-silver-900 rounded-tl-sm shadow-soft"
                   }`}
                 >
                   {m.content ? (
                     renderRichText(m.content)
                   ) : streaming && m.role === "assistant" ? (
-                    <span className="inline-flex items-center gap-1.5 text-ink-500 text-xs">
-                      <span className="w-2 h-2 rounded-full bg-brand-500 animate-pulse" /> Thinking...
+                    <span className="inline-flex items-center gap-1.5 text-silver-500 text-xs">
+                      <span className="w-2 h-2 rounded-full bg-gold-500 animate-pulse" /> Consulting kitchens...
                     </span>
                   ) : null}
 
                   {m.pendingConfirmation && (
-                    <div className="mt-3 pt-3 border-t border-stone-100 space-y-2.5">
-                      <p className="text-xs font-bold text-ink-700">
+                    <div className="mt-3 pt-3 border-t border-gold-200/80 space-y-2.5">
+                      <p className="text-xs font-bold text-forest-900">
                         {m.pendingConfirmation.requires_high_value_ack
-                          ? "⚠️ Order exceeds ₹2,000 — please explicitly acknowledge first"
+                          ? "High-value order (>₹2,000) — please explicitly acknowledge first"
                           : "Ready to confirm and place this order?"}
                       </p>
                       <div className="flex gap-2">
                         <button
                           onClick={handleConfirmButton}
                           disabled={streaming}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition"
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/60 text-gold-200 text-xs font-bold tracking-wide transition"
                         >
-                          <CheckCircle2 className="w-4 h-4" />
+                          <CheckCircle2 className="w-4 h-4 text-gold-300" />
                           {m.pendingConfirmation.requires_high_value_ack ? "Acknowledge (>₹2,000)" : "Confirm Order"}
                         </button>
                         <button
                           onClick={handleCancelConfirmation}
                           disabled={streaming}
-                          className="py-2 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-ink-700 text-xs font-semibold transition"
+                          className="py-2 px-3 rounded-xl bg-silver-100 hover:bg-silver-200 text-silver-700 text-xs font-semibold transition"
                         >
                           Cancel
                         </button>
@@ -625,7 +600,7 @@ export const ChatView: React.FC<Props> = ({
                 )}
               </div>
               {m.role === "user" && (
-                <div className="w-8 h-8 rounded-xl bg-stone-200 text-ink-700 flex items-center justify-center shrink-0 mt-0.5">
+                <div className="w-8 h-8 rounded-lg bg-gold-100 border border-gold-300/70 text-forest-900 flex items-center justify-center shrink-0 mt-0.5">
                   <UserIcon className="w-4 h-4" />
                 </div>
               )}
@@ -636,35 +611,35 @@ export const ChatView: React.FC<Props> = ({
       </div>
 
       {/* Composer */}
-      <div className="px-4 md:px-6 py-4 border-t border-stone-200/70 glass-bar">
+      <div className="px-4 md:px-6 py-4 border-t border-silver-200 bg-[#fafaf8]">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             sendMessage();
           }}
-          className="max-w-4xl mx-auto flex items-center gap-2 bg-white border border-stone-200 shadow-soft focus-within:border-brand-500 focus-within:ring-4 focus-within:ring-brand-100/80 rounded-2xl px-3 py-2 transition"
+          className="max-w-4xl mx-auto flex items-center gap-2 bg-white border border-silver-200 hover:border-gold-400/80 shadow-soft focus-within:border-forest-700 focus-within:ring-2 focus-within:ring-gold-300/60 rounded-2xl px-3 py-2 transition"
         >
-          <button
-            type="button"
-            onClick={toggleVoice}
-            className={`p-2 rounded-xl transition ${
-              listening ? "bg-red-500 text-white animate-pulse" : "text-ink-500 hover:bg-stone-200/70"
-            }`}
-            title="Voice ordering (Speech-to-Text)"
-          >
-            {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
+          {todSuggestion && todSuggestion.recommendations.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowTodPicks(true)}
+              className="p-2 rounded-xl text-gold-600 hover:text-forest-900 hover:bg-gold-50 transition"
+              title="Curated picks for weather & time of day"
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+          )}
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Try: 'spicy veg under ₹300 in 30 min' or 'make it two'..."
-            className="flex-1 bg-transparent outline-none text-sm text-ink-900 placeholder:text-ink-300"
+            placeholder="Ask Genie: 'spicy veg under ₹300 within 30 min' or 'make it two'..."
+            className="flex-1 bg-transparent outline-none text-sm text-forest-950 placeholder:text-silver-400"
           />
           <button
             type="button"
             onClick={() => setSpeakReplies((s) => !s)}
             className={`p-2 rounded-xl transition ${
-              speakReplies ? "text-brand-600 bg-brand-50" : "text-ink-500 hover:bg-stone-200/70"
+              speakReplies ? "text-gold-700 bg-gold-100" : "text-silver-500 hover:text-forest-900 hover:bg-gold-50"
             }`}
             title="Toggle spoken replies"
           >
@@ -673,12 +648,70 @@ export const ChatView: React.FC<Props> = ({
           <button
             type="submit"
             disabled={streaming || !input.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-white text-sm font-bold transition"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/55 disabled:opacity-45 text-gold-200 text-xs font-bold tracking-wider uppercase transition"
           >
-            <Send className="w-4 h-4" />
+            <Send className="w-3.5 h-3.5" />
           </button>
         </form>
       </div>
+
+      {/* Weather / Time-of-Day Curated Picks Modal */}
+      {showTodPicks && todSuggestion && (
+        <div
+          className="fixed inset-0 bg-forest-950/55 backdrop-blur-sm flex items-center justify-center p-4 z-50"
+          onClick={() => setShowTodPicks(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[92vh] overflow-y-auto scrollbar-thin rounded-3xl p-[1.5px] bg-gradient-to-br from-gold-300 via-gold-500/75 to-gold-300/60 shadow-card animate-fade-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="rounded-[22px] bg-[#fafaf8] px-6 py-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-4 border-b border-gold-200/80 pb-3">
+                <div>
+                  <p className="text-[9.5px] font-bold tracking-[0.2em] uppercase text-gold-700">
+                    Curated Picks · {user.city}
+                  </p>
+                  <h3 className="font-serif text-2xl font-semibold text-forest-950 leading-tight">
+                    {cleanPicksLabel(todSuggestion.label)}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTodPicks(false)}
+                  className="p-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white text-silver-500 hover:text-forest-900 transition shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <RecommendationCards
+                cards={todSuggestion.recommendations}
+                onAddToCart={async (card) => {
+                  const updated = await api.setCartItem(card.dish_id, card.quantity || 1);
+                  onCartUpdate(updated);
+                }}
+                onShowAlternatives={(card) => {
+                  setShowTodPicks(false);
+                  sendMessage(`Show me safe alternatives to ${card.dish_name}`);
+                }}
+              />
+
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTodPicks(false);
+                    sendMessage(todSuggestion.suggested_prompt);
+                  }}
+                  className="px-4 py-1.5 rounded-full bg-gold-50 hover:bg-gold-100 border border-gold-300 text-forest-900 text-[11px] font-semibold transition"
+                >
+                  Ask Genie for more like this →
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

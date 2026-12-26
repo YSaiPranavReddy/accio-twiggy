@@ -4,14 +4,20 @@
 
 @layer base {
   body {
-    font-family: "DM Sans", system-ui, -apple-system, sans-serif;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    font-variant-numeric: lining-nums tabular-nums;
     background-color: #f7f7f5;
     color: #151917;
+  }
+
+  /* Force crisp straight lining numerals even on Playfair Display headings & stats */
+  h1, h2, h3, h4, h5, h6, .font-serif, .font-display, .tabular-nums {
+    font-variant-numeric: lining-nums tabular-nums;
   }
 }
 
 .tabular-nums {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .auth-forest-bg {

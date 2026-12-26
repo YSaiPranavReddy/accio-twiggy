@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api, setStoredToken } from "../api";
 import { ALL_ALLERGENS, ALL_CITIES, ALL_DIETS, type User } from "../types";
+import { BrandLogo } from "./BrandLogo";
 
 interface Props {
   onAuthenticated: (user: User) => void;
@@ -78,52 +79,7 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
 
       {/* Minimal Luxury Top Bar */}
       <header className="relative z-10 w-full max-w-7xl mx-auto px-6 md:px-10 pt-4 pb-2 shrink-0 flex items-center justify-between">
-        {/* Signature Brand Crest */}
-        <div className="flex items-center gap-3.5 group">
-          <div className="relative w-11 h-11 rounded-xl p-[1px] bg-gradient-to-br from-gold-300 via-gold-500/70 to-gold-300/30 shadow-[0_0_24px_-6px_rgba(193,155,83,0.45)]">
-            <div className="w-full h-full rounded-[11px] bg-gradient-to-br from-forest-900 to-forest-950 flex items-center justify-center">
-              <svg
-                viewBox="0 0 32 32"
-                fill="none"
-                className="w-6 h-6"
-                aria-hidden="true"
-              >
-                {/* Delicate fine-dining cloche dome + champagne sparkle */}
-                <path
-                  d="M7 22h18M9 19a7 7 0 0 1 14 0"
-                  stroke="#e0c896"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-                <circle cx="16" cy="10" r="1.4" fill="#d2b372" />
-                <path
-                  d="M16 4.5v2M11 7.2l1.2 1.2M21 7.2l-1.2 1.2"
-                  stroke="#e0c896"
-                  strokeWidth="1.2"
-                  strokeLinecap="round"
-                  opacity="0.75"
-                />
-              </svg>
-            </div>
-          </div>
-
-          <div className="flex flex-col">
-            <div className="flex items-baseline gap-1.5 leading-none">
-              <span className="font-serif text-[25px] font-semibold tracking-[0.02em] text-[#f6f5f0]">
-                Twiggy
-              </span>
-              <span className="font-serif text-[25px] italic font-medium text-gold-300">
-                Genie
-              </span>
-            </div>
-            <div className="flex items-center gap-2 mt-1">
-              <span className="w-4 h-[1px] bg-gold-400/60" />
-              <span className="text-[9px] font-medium tracking-[0.26em] uppercase text-silver-300/85">
-                AI Dining Concierge
-              </span>
-            </div>
-          </div>
-        </div>
+        <BrandLogo subtitle="AI Dining Concierge" />
 
         <button
           type="button"

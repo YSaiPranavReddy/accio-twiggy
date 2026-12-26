@@ -1,19 +1,23 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   BarChart3,
+  ChevronsLeft,
   Compass,
   MessageSquareText,
   Package,
   ShoppingBag,
+  SlidersHorizontal,
   User as UserIcon,
   Users,
-  UtensilsCrossed,
+  X,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
 import { AuthView } from "./components/AuthView";
+import { BrandLogo } from "./components/BrandLogo";
 import { BrowseView } from "./components/BrowseView";
 import { CartPanel } from "./components/CartPanel";
 import { ChatView } from "./components/ChatView";
+import { ConstraintTracker } from "./components/ConstraintTracker";
 import { EvalsView } from "./components/EvalsView";
 import { GroupOrderView } from "./components/GroupOrderView";
 import { OrdersView } from "./components/OrdersView";
@@ -47,6 +51,8 @@ export function App() {
   const [orders, setOrders] = useState<OrderData[]>([]);
   const [prefs, setPrefs] = useState<PreferencesSummary | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  const [showConstraints, setShowConstraints] = useState(false);
+  const [cartOpen, setCartOpen] = useState(true);
   const [showMobileCart, setShowMobileCart] = useState(false);
 
   const navigateTab = (next: Tab) => {
@@ -118,26 +124,19 @@ export function App() {
     setOrders([]);
     setPrefs(null);
     setShowProfile(false);
+    setShowConstraints(false);
     navigateTab("chat");
   };
 
-  // Allow direct unauthenticated viewing of /group/<code> shared links (friends join without signup!)
+  // Public /group/<code> shared link view
   if (!user && tab === "groups") {
     return (
-      <div className="h-screen flex flex-col bg-cream overflow-hidden">
-        <header className="h-16 bg-white border-b border-stone-200/80 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-brand-500 text-white flex items-center justify-center shadow-sm">
-              <UtensilsCrossed className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-extrabold tracking-tight leading-none">Twiggy Genie</h1>
-              <p className="text-[11px] text-ink-500 mt-0.5">Shared Group Order</p>
-            </div>
-          </div>
+      <div className="h-screen flex flex-col bg-[#f6f5f0] overflow-hidden">
+        <header className="h-16 bg-white/95 backdrop-blur-md border-b border-silver-200 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
+          <BrandLogo compact tone="light" subtitle="Shared Group Order" />
           <button
             onClick={() => navigateTab("chat")}
-            className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition"
+            className="px-4 py-2 rounded-full border border-gold-400/70 bg-forest-900 hover:bg-forest-800 text-gold-200 text-xs font-semibold tracking-wide transition"
           >
             Open Genie App
           </button>
@@ -149,23 +148,15 @@ export function App() {
     );
   }
 
-  // Allow direct unauthenticated viewing of /evals dashboard (great for judges!)
+  // Public /evals dashboard view
   if (!user && tab === "evals") {
     return (
-      <div className="h-screen flex flex-col bg-cream overflow-hidden">
-        <header className="h-16 bg-white border-b border-stone-200/80 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-brand-500 text-white flex items-center justify-center shadow-sm">
-              <UtensilsCrossed className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-extrabold tracking-tight leading-none">Twiggy Genie</h1>
-              <p className="text-[11px] text-ink-500 mt-0.5">Public Evaluation Dashboard</p>
-            </div>
-          </div>
+      <div className="h-screen flex flex-col bg-[#f6f5f0] overflow-hidden">
+        <header className="h-16 bg-white/95 backdrop-blur-md border-b border-silver-200 px-4 md:px-6 flex items-center justify-between shrink-0 z-20">
+          <BrandLogo compact tone="light" subtitle="Evaluation Report" />
           <button
             onClick={() => navigateTab("chat")}
-            className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition"
+            className="px-4 py-2 rounded-full border border-gold-400/70 bg-forest-900 hover:bg-forest-800 text-gold-200 text-xs font-semibold tracking-wide transition"
           >
             Open Genie App
           </button>
@@ -179,8 +170,8 @@ export function App() {
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-cream text-ink-500 text-sm">
-        Loading Twiggy Genie...
+      <div className="min-h-screen auth-forest-bg flex flex-col items-center justify-center gap-4 text-silver-200">
+        <BrandLogo subtitle="Preparing your table..." />
       </div>
     );
   }
@@ -190,24 +181,14 @@ export function App() {
   }
 
   return (
-    <div className="h-screen flex flex-col bg-cream overflow-hidden">
-      {/* Top Navbar */}
-      <header className="h-16 glass-bar border-b border-stone-200/70 px-4 md:px-6 flex items-center justify-between shrink-0 z-20 sticky top-0">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-500 to-brand-600 text-white flex items-center justify-center shadow-glow">
-            <UtensilsCrossed className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-[15px] font-extrabold tracking-tight leading-none">Twiggy Genie</h1>
-            <p className="text-[11px] text-ink-500 mt-1 flex items-center gap-1.5">
-              <span>{user.city}</span>
-              <span className="w-1 h-1 rounded-full bg-stone-300" />
-              <span className="font-semibold text-emerald-700 capitalize">{user.diet}</span>
-            </p>
-          </div>
+    <div className="h-screen flex flex-col bg-[#f6f5f0] overflow-hidden">
+      {/* Clean White / Ivory Top Navbar with subtle champagne-gold accent */}
+      <header className="h-16 bg-white/95 backdrop-blur-md border-b border-silver-200/90 px-4 md:px-6 flex items-center justify-between shrink-0 z-20 shadow-[0_1px_12px_-4px_rgba(7,22,16,0.06)]">
+        <div className="flex items-center gap-4">
+          <BrandLogo compact tone="light" subtitle={`${user.city} · ${user.diet}`} />
         </div>
 
-        <nav className="flex items-center gap-1 bg-stone-100/90 p-1 rounded-2xl border border-stone-200/60">
+        <nav className="flex items-center gap-1 bg-silver-100/90 border border-silver-200/80 p-1 rounded-full">
           {[
             { id: "chat", label: "Genie", icon: MessageSquareText },
             { id: "browse", label: "Browse", icon: Compass },
@@ -221,13 +202,13 @@ export function App() {
               <button
                 key={item.id}
                 onClick={() => navigateTab(item.id as Tab)}
-                className={`inline-flex items-center gap-1.5 px-3 md:px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${
+                className={`inline-flex items-center gap-1.5 px-3 md:px-4 py-1.5 rounded-full text-[11px] font-semibold tracking-[0.02em] transition ${
                   active
-                    ? "bg-white text-brand-600 shadow-soft"
-                    : "text-ink-500 hover:text-ink-900 hover:bg-white/50"
+                    ? "bg-forest-900 border border-gold-400/60 text-gold-200 shadow-soft"
+                    : "border border-transparent text-silver-600 hover:text-forest-900 hover:bg-white/70"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className={`w-3.5 h-3.5 ${active ? "text-gold-300" : "text-silver-400"}`} />
                 <span className="hidden sm:inline">{item.label}</span>
               </button>
             );
@@ -238,24 +219,36 @@ export function App() {
           {tab !== "evals" && (
             <button
               onClick={() => setShowMobileCart(true)}
-              className="lg:hidden relative p-2 rounded-xl bg-brand-50 text-brand-600 border border-brand-200/70"
+              className="lg:hidden relative p-2 rounded-full bg-gold-50 text-forest-900 border border-gold-300"
             >
               <ShoppingBag className="w-4 h-4" />
               {cart && cart.item_count > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-brand-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-sm tabular-nums">
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-forest-900 text-gold-200 border border-gold-400/60 text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
                   {cart.item_count}
                 </span>
               )}
             </button>
           )}
           <button
-            onClick={() => setShowProfile(true)}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-stone-200 hover:border-brand-300 hover:shadow-soft bg-white text-xs font-semibold text-ink-800 transition"
+            onClick={() => setShowConstraints(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white hover:bg-gold-50/50 text-xs font-semibold text-forest-900 shadow-soft transition"
           >
-            <div className="w-5 h-5 rounded-full bg-brand-100 text-brand-600 flex items-center justify-center text-[10px] font-extrabold">
-              {(user.name || "U").charAt(0).toUpperCase()}
-            </div>
-            <span className="hidden sm:inline max-w-[110px] truncate">{user.name}</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 text-gold-600" />
+            <span className="hidden md:inline">Active Constraints</span>
+            {constraints && (
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  constraints.conflict?.has_conflict ? "bg-[#a33333] animate-pulse" : "bg-forest-600"
+                }`}
+              />
+            )}
+          </button>
+          <button
+            onClick={() => setShowProfile(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white hover:bg-gold-50/50 text-xs font-semibold text-forest-900 shadow-soft transition"
+          >
+            <UserIcon className="w-3.5 h-3.5 text-gold-600" />
+            <span>Profile</span>
           </button>
         </div>
       </header>
@@ -263,7 +256,7 @@ export function App() {
       {/* Main Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <main className="flex-1 min-w-0 h-full overflow-hidden relative">
-          {/* Keep ChatView mounted across tab switches so messages, session, & SSE streams never vanish */}
+          {/* Keep ChatView mounted across tab switches */}
           <div className={tab === "chat" ? "h-full" : "hidden"}>
             <ChatView
               key={user.id}
@@ -290,26 +283,54 @@ export function App() {
           {tab === "evals" && <EvalsView />}
         </main>
 
-        {/* Desktop Constraint Tracker + Live Cart (hidden on full-width /evals dashboard) */}
+        {/* Desktop Collapsible Live Cart Rail */}
         {tab !== "evals" && (
-          <div className="hidden lg:block w-[360px] shrink-0 h-full">
-            <CartPanel
-              cart={cart}
-              constraints={constraints}
-              onCartChange={setCart}
-              onOrderPlaced={(o) => {
-                setOrders((prev) => [o, ...prev]);
-                navigateTab("orders");
-              }}
-            />
-          </div>
+          cartOpen ? (
+            <div className="hidden lg:block w-[360px] shrink-0 h-full transition-all">
+              <CartPanel
+                cart={cart}
+                constraints={constraints}
+                onCartChange={setCart}
+                onCollapse={() => setCartOpen(false)}
+                onOrderPlaced={(o) => {
+                  setOrders((prev) => [o, ...prev]);
+                  navigateTab("orders");
+                }}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              title="Expand Live Cart"
+              className="hidden lg:flex flex-col items-center gap-3 w-12 shrink-0 h-full py-4 bg-[#fafaf8] border-l border-silver-200 hover:bg-gold-50/60 transition group"
+            >
+              <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-silver-200 group-hover:border-gold-400 bg-white text-silver-500 group-hover:text-forest-900 transition">
+                <ChevronsLeft className="w-4 h-4" />
+              </span>
+              <span className="relative inline-flex items-center justify-center w-8 h-8 rounded-lg bg-forest-50 border border-forest-200/70 text-forest-800">
+                <ShoppingBag className="w-4 h-4" />
+                {cart && cart.item_count > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 bg-forest-900 text-gold-200 border border-gold-400/60 text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                    {cart.item_count}
+                  </span>
+                )}
+              </span>
+              <span className="text-[10px] font-bold tracking-[0.2em] uppercase text-silver-500 [writing-mode:vertical-rl] rotate-180 mt-2">
+                Live Cart
+              </span>
+            </button>
+          )
         )}
       </div>
 
       {/* Mobile Cart Drawer */}
       {showMobileCart && (
-        <div className="fixed inset-0 bg-ink-900/40 z-40 flex justify-end lg:hidden" onClick={() => setShowMobileCart(false)}>
-          <div className="w-full max-w-xs h-full bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="fixed inset-0 bg-forest-950/55 backdrop-blur-xs z-40 flex justify-end lg:hidden"
+          onClick={() => setShowMobileCart(false)}
+        >
+          <div className="w-full max-w-xs h-full bg-[#fafaf8] shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <CartPanel
               cart={cart}
               constraints={constraints}
@@ -320,6 +341,38 @@ export function App() {
                 navigateTab("orders");
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {showConstraints && (
+        <div
+          className="fixed inset-0 bg-forest-950/55 backdrop-blur-sm flex items-center justify-center p-4 z-50"
+          onClick={() => setShowConstraints(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl p-[1.5px] bg-gradient-to-br from-gold-300 via-gold-500/75 to-gold-300/60 shadow-card animate-fade-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="rounded-[22px] bg-[#fdfcf9] overflow-hidden">
+              <div className="px-6 py-4 bg-gradient-to-r from-[#f8f5ec] to-[#fdfcf9] border-b border-gold-200/70 flex items-center justify-between">
+                <div>
+                  <p className="text-[10px] font-bold tracking-[0.2em] uppercase text-gold-700">
+                    Live Guardrail State
+                  </p>
+                  <h2 className="font-serif text-2xl font-semibold text-forest-950 mt-0.5 leading-none">
+                    Active <span className="italic text-gold-600 font-medium">constraints</span>
+                  </h2>
+                </div>
+                <button
+                  onClick={() => setShowConstraints(false)}
+                  className="p-2 rounded-full border border-silver-200 hover:border-gold-400 bg-white text-silver-500 hover:text-forest-900 transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <ConstraintTracker constraints={constraints} />
+            </div>
           </div>
         </div>
       )}
