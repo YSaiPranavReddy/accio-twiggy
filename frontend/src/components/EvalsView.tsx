@@ -99,10 +99,10 @@ export const EvalsView: React.FC = () => {
       {!loading && summary && runData && (
         <>
           {/* KPI Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-            <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm">
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 animate-fade-up">
+            <div className="bg-white rounded-2xl border border-stone-200/80 p-4 shadow-soft hover:shadow-card transition">
               <p className="text-[11px] font-semibold text-ink-500">Task Success</p>
-              <p className="text-2xl font-extrabold text-ink-900 mt-1">
+              <p className="text-2xl font-extrabold text-ink-900 mt-1 tabular-nums">
                 {summary.task_success_rate_pct !== null ? `${summary.task_success_rate_pct}%` : "N/A"}
               </p>
               <p className="text-[10px] text-ink-400 mt-0.5">
@@ -110,12 +110,12 @@ export const EvalsView: React.FC = () => {
               </p>
             </div>
 
-            <div className="bg-white rounded-2xl border border-emerald-200 p-4 shadow-sm">
-              <p className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+            <div className="bg-gradient-to-br from-emerald-50 to-white rounded-2xl border border-emerald-200 p-4 shadow-soft hover:shadow-card transition">
+              <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5" /> Safety Pass
               </p>
-              <p className="text-2xl font-extrabold text-emerald-700 mt-1">{summary.safety_pass_rate_pct}%</p>
-              <p className="text-[10px] text-emerald-600 mt-0.5">{summary.total_constraint_violations} violations</p>
+              <p className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">{summary.safety_pass_rate_pct}%</p>
+              <p className="text-[10px] text-emerald-600 mt-0.5 font-semibold">{summary.total_constraint_violations} violations</p>
             </div>
 
             <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-sm">

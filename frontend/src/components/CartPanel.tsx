@@ -134,13 +134,13 @@ export const CartPanel: React.FC<Props> = ({ cart, constraints, onCartChange, on
 
       <div className="flex-1 overflow-y-auto scrollbar-thin px-5 py-4 space-y-3">
         {items.length === 0 ? (
-          <div className="text-center py-12 px-4">
-            <div className="w-12 h-12 rounded-2xl bg-stone-100 text-stone-400 flex items-center justify-center mx-auto mb-3">
+          <div className="text-center py-10 px-4">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-stone-100 to-orange-50 text-brand-400 flex items-center justify-center mx-auto mb-3 border border-stone-200/70">
               <ShoppingBag className="w-6 h-6" />
             </div>
-            <p className="text-sm font-semibold text-ink-700">Your cart is empty</p>
-            <p className="text-xs text-ink-500 mt-1">
-              Ask Genie to find something tasty, or browse menus to add dishes safely.
+            <p className="text-sm font-bold text-ink-800">Your cart is empty</p>
+            <p className="text-xs text-ink-500 mt-1 leading-relaxed">
+              Ask Genie for a safe recommendation, or add dishes from Browse.
             </p>
           </div>
         ) : (
@@ -258,12 +258,12 @@ export const CartPanel: React.FC<Props> = ({ cart, constraints, onCartChange, on
       </div>
 
       {items.length > 0 && (
-        <div className="p-5 border-t border-stone-100 bg-stone-50/50 space-y-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
-            <MapPin className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{cart?.delivery_address}</span>
+        <div className="p-5 border-t border-stone-200/80 bg-white space-y-3 shadow-[0_-4px_20px_-10px_rgba(0,0,0,0.08)]">
+          <div className="flex items-center gap-1.5 text-[11px] text-ink-500 bg-stone-50 border border-stone-100 rounded-xl px-2.5 py-1.5">
+            <MapPin className="w-3.5 h-3.5 text-brand-500 shrink-0" />
+            <span className="truncate font-medium">{cart?.delivery_address}</span>
           </div>
-          <div className="flex items-center justify-between text-sm font-extrabold">
+          <div className="flex items-center justify-between text-base font-extrabold tabular-nums">
             <span>Total</span>
             <span>₹{cart?.total}</span>
           </div>
@@ -271,9 +271,9 @@ export const CartPanel: React.FC<Props> = ({ cart, constraints, onCartChange, on
             <button
               onClick={() => handlePreview()}
               disabled={loading}
-              className="w-full py-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 disabled:opacity-60 text-white text-sm font-bold shadow-sm transition"
+              className="w-full py-3 rounded-2xl bg-gradient-to-r from-brand-500 to-brand-600 hover:from-brand-600 hover:to-brand-700 disabled:opacity-60 text-white text-sm font-bold shadow-glow transition active:scale-[0.99]"
             >
-              {loading ? "Validating..." : "Preview Order"}
+              {loading ? "Validating safety..." : "Preview Order"}
             </button>
           )}
         </div>

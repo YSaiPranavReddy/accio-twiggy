@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, Clock, Flame, Plus, RefreshCw, Sparkles, Star } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Flame, Plus, RefreshCw, Sparkles, Star } from "lucide-react";
 import type { RecommendationCard } from "../types";
 
 interface Props {
@@ -7,6 +7,15 @@ interface Props {
   onAddToCart: (card: RecommendationCard) => Promise<void>;
   onShowAlternatives: (card: RecommendationCard) => void;
 }
+
+const MAX_WEIGHTS: Record<string, number> = {
+  dish_rating: 35,
+  restaurant_rating: 20,
+  speed: 15,
+  value: 10,
+  spice_match: 10,
+  past_orders: 10,
+};
 
 export const RecommendationCards: React.FC<Props> = ({ cards, onAddToCart, onShowAlternatives }) => {
   const [addingId, setAddingId] = useState<string | null>(null);
@@ -27,108 +36,163 @@ export const RecommendationCards: React.FC<Props> = ({ cards, onAddToCart, onSho
   };
 
   return (
-    <div className="mt-3 space-y-2.5">
-      <div className="flex items-center gap-1.5 text-[11px] font-bold text-brand-700 uppercase tracking-wide">
-        <Sparkles className="w-3.5 h-3.5" /> Explainable Recommendations (Safety-Filtered First)
+    <div className="mt-3 space-y-2.5 animate-fade-up">
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 text-[10px] font-bold text-brand-700 bg-brand-50 border border-brand-200/70 px-2.5 py-1 rounded-full uppercase tracking-wider">
+          <Sparkles className="w-3 h-3" /> Explainable Picks · Safety-Filtered First
+        </div>
       </div>
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map((card) => {
           const isTop = card.rank === 1;
           const isOpen = expandedScore === card.dish_id;
           return (
             <div
               key={card.dish_id}
-              className={`rounded-2xl border bg-white p-3.5 shadow-sm flex flex-col justify-between gap-2.5 transition hover:shadow-md ${
-                isTop ? "border-brand-300 ring-1 ring-brand-100" : "border-stone-200"
+              className={`group relative rounded-2xl border bg-white p-4 shadow-soft flex flex-col justify-between gap-3 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-card ${
+                isTop ? "border-brand-300 ring-2 ring-brand-100/80" : "border-stone-200/90"
               }`}
             >
-              <div className="space-y-2">
-                {/* Header */}
+              <div className="space-y-2.5">
+                {/* Rank & Dish Header */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      {card.spice_level >= 4 && <Flame className="w-3.5 h-3.5 text-red-500 shrink-0" />}
-                      <p className="font-bold text-sm text-ink-900 truncate">{card.dish_name}</p>
+                      <span
+                        className={`w-3 h-3 rounded-[3px] border-[1.5px] flex items-center justify-center shrink-0 ${
+                          card.veg_type === "veg"
+                            ? "border-emerald-600"
+                            : card.veg_type === "egg"
+                              ? "border-amber-500"
+                              : "border-red-600"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            card.veg_type === "veg"
+                              ? "bg-emerald-600"
+                              : card.veg_type === "egg"
+                                ? "bg-amber-500"
+                                : "bg-red-600"
+                          }`}
+                        />
+                      </span>
+                      <p className="font-bold text-[13px] text-ink-900 truncate">{card.dish_name}</p>
                     </div>
-                    <p className="text-[11px] text-ink-500 truncate">{card.restaurant_name} · {card.cuisine}</p>
+                    <p className="text-[11px] text-ink-500 truncate mt-0.5">
+                      {card.restaurant_name} · {card.cuisine}
+                    </p>
                   </div>
                   <span
-                    className={`shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                      isTop ? "bg-brand-500 text-white" : "bg-stone-100 text-ink-700"
+                    className={`shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-full tabular-nums ${
+                      isTop
+                        ? "bg-gradient-to-r from-brand-500 to-orange-500 text-white shadow-sm"
+                        : "bg-stone-100 text-ink-700"
                     }`}
                   >
                     #{card.rank} · {card.score}
                   </span>
                 </div>
 
-                {/* Price / rating / ETA */}
-                <div className="flex items-center gap-2.5 text-xs font-semibold text-ink-800">
-                  <span>
+                {/* Price / rating / ETA / spice */}
+                <div className="flex items-center flex-wrap gap-2 text-xs font-semibold text-ink-800 bg-stone-50/80 border border-stone-100 rounded-xl px-2.5 py-1.5 tabular-nums">
+                  <span className="font-extrabold text-ink-900">
                     ₹{card.unit_price}
-                    {card.quantity > 1 ? ` × ${card.quantity}` : ""}
+                    {card.quantity > 1 && (
+                      <span className="text-[10px] font-semibold text-ink-500"> ×{card.quantity}</span>
+                    )}
                   </span>
+                  <span className="text-stone-300">·</span>
                   <span className="inline-flex items-center gap-0.5 text-amber-600">
                     <Star className="w-3 h-3 fill-amber-500 text-amber-500" /> {card.dish_rating}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 text-ink-500">
-                    <Clock className="w-3 h-3" /> {card.eta_minutes} min
+                  <span className="text-stone-300">·</span>
+                  <span className="inline-flex items-center gap-0.5 text-ink-600">
+                    <Clock className="w-3 h-3 text-ink-400" /> {card.eta_minutes}m
                   </span>
+                  {card.spice_level >= 4 && (
+                    <>
+                      <span className="text-stone-300">·</span>
+                      <span className="inline-flex items-center gap-0.5 text-red-600 text-[11px]">
+                        <Flame className="w-3 h-3 fill-red-500 text-red-500" /> {card.spice_level}/5
+                      </span>
+                    </>
+                  )}
                 </div>
 
-                {/* Data-backed explanation checks */}
-                <div className="space-y-1 pt-1">
+                {/* Real backend checkmarks */}
+                <div className="space-y-1">
                   {card.checks.slice(0, 5).map((chk, idx) => (
                     <div key={idx} className="flex items-center gap-1.5 text-[11px] text-emerald-800">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                      <span className="truncate">{chk.label}</span>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span className="truncate font-medium">{chk.label}</span>
                     </div>
                   ))}
                 </div>
 
-                {/* Why picked */}
-                <div className="bg-brand-50/60 border border-brand-100 rounded-xl p-2 text-[11px] text-ink-700">
-                  <span className="font-bold text-brand-700 block mb-0.5">Why Genie picked this</span>
+                {/* Why Genie picked this */}
+                <div className="bg-gradient-to-br from-brand-50/80 to-amber-50/50 border border-brand-100 rounded-xl p-2.5 text-[11px] text-ink-700 leading-snug">
+                  <span className="font-bold text-brand-700 block mb-0.5 text-[10px] uppercase tracking-wide">
+                    Why Genie picked this
+                  </span>
                   {card.why_picked}
                 </div>
 
-                {/* Toggleable deterministic ranking score breakdown */}
+                {/* Score Breakdown */}
                 <button
                   type="button"
                   onClick={() => setExpandedScore(isOpen ? null : card.dish_id)}
-                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-ink-500 hover:text-brand-600"
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-ink-500 hover:text-brand-600 transition"
                 >
-                  Ranking score breakdown
+                  Ranking breakdown ({card.score}/100)
                   {isOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                 </button>
                 {isOpen && (
-                  <div className="bg-stone-50 rounded-lg p-2 space-y-1 border border-stone-100">
-                    {Object.entries(card.score_breakdown).map(([k, v]) => (
-                      <div key={k} className="flex items-center justify-between text-[10px] text-ink-600">
-                        <span className="capitalize">{k.replace("_", " ")}</span>
-                        <span className="font-mono font-semibold">{v}</span>
-                      </div>
-                    ))}
+                  <div className="bg-stone-50 rounded-xl p-2.5 space-y-1.5 border border-stone-200/70">
+                    {Object.entries(card.score_breakdown).map(([k, v]) => {
+                      const max = MAX_WEIGHTS[k] || 20;
+                      const pct = Math.min(100, Math.round((v / max) * 100));
+                      return (
+                        <div key={k} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px] text-ink-600">
+                            <span className="capitalize font-medium">{k.replace("_", " ")}</span>
+                            <span className="font-mono font-semibold tabular-nums">
+                              {v}/{max}
+                            </span>
+                          </div>
+                          <div className="h-1.5 bg-stone-200/70 rounded-full overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-brand-400 to-brand-500"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
 
               {/* Actions */}
-              <div className="flex gap-1.5 pt-1 border-t border-stone-100">
+              <div className="flex gap-1.5 pt-2 border-t border-stone-100">
                 <button
                   type="button"
                   onClick={() => handleAdd(card)}
                   disabled={addingId === card.dish_id}
-                  className={`flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition ${
+                  className={`flex-1 inline-flex items-center justify-center gap-1 py-2 px-3 rounded-xl text-[11px] font-bold transition active:scale-[0.98] ${
                     addedId === card.dish_id
-                      ? "bg-emerald-600 text-white"
-                      : "bg-brand-500 hover:bg-brand-600 text-white disabled:opacity-60"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "bg-brand-500 hover:bg-brand-600 text-white shadow-sm disabled:opacity-60"
                   }`}
                 >
                   {addedId === card.dish_id ? (
-                    <>Added</>
+                    <>
+                      <Check className="w-3.5 h-3.5" /> Added
+                    </>
                   ) : (
                     <>
-                      <Plus className="w-3 h-3" />
+                      <Plus className="w-3.5 h-3.5" />
                       {addingId === card.dish_id ? "Adding..." : "Add to cart"}
                     </>
                   )}
@@ -136,10 +200,10 @@ export const RecommendationCards: React.FC<Props> = ({ cards, onAddToCart, onSho
                 <button
                   type="button"
                   onClick={() => onShowAlternatives(card)}
-                  className="inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-ink-700 text-[11px] font-semibold transition"
-                  title="Show alternatives"
+                  className="inline-flex items-center justify-center px-2.5 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-ink-700 text-[11px] font-semibold transition"
+                  title="Show safe alternatives"
                 >
-                  <RefreshCw className="w-3 h-3" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>

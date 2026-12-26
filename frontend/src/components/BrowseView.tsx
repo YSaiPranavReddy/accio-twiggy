@@ -220,28 +220,30 @@ export const BrowseView: React.FC<Props> = ({ user, onCartUpdate }) => {
             <button
               key={r.id}
               onClick={() => openMenu(r.id)}
-              className="text-left bg-white rounded-2xl border border-stone-200/80 hover:border-brand-300 p-4 shadow-sm hover:shadow-md transition flex flex-col justify-between gap-3"
+              className="group text-left bg-white rounded-2xl border border-stone-200/80 hover:border-brand-300 p-4 shadow-soft hover:shadow-card hover:-translate-y-0.5 transition-all flex flex-col justify-between gap-3"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="font-bold text-sm text-ink-900">{r.name}</h3>
-                    <p className="text-[11px] text-ink-500">{r.cuisine}</p>
+                    <h3 className="font-bold text-sm text-ink-900 group-hover:text-brand-600 transition">{r.name}</h3>
+                    <p className="text-[11px] text-ink-500 font-medium">{r.cuisine}</p>
                   </div>
-                  <span className="inline-flex items-center gap-0.5 bg-emerald-600 text-white text-[11px] font-bold px-2 py-0.5 rounded-lg">
+                  <span className="inline-flex items-center gap-0.5 bg-emerald-600 text-white text-[11px] font-bold px-2 py-0.5 rounded-lg tabular-nums shadow-sm">
                     <Star className="w-3 h-3 fill-white" /> {r.rating}
                   </span>
                 </div>
-                <p className="text-[11px] text-ink-500 mt-2 line-clamp-1">
+                <p className="text-[11px] text-ink-500 mt-2.5 line-clamp-1">
                   {r.sample_dishes.map((d) => d.name).slice(0, 2).join(" · ")}
                 </p>
               </div>
-              <div className="flex items-center justify-between text-[11px] font-semibold text-ink-700 pt-2 border-t border-stone-100">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-ink-700 pt-2.5 border-t border-stone-100 tabular-nums">
                 <span className="flex items-center gap-1">
                   <Clock className="w-3 h-3 text-brand-500" /> {r.min_eta_minutes} min
                 </span>
                 <span>from ₹{r.min_price}</span>
-                <span className="text-emerald-700">{r.matching_dish_count} safe</span>
+                <span className="text-emerald-700 bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded-full text-[10px]">
+                  {r.matching_dish_count} safe
+                </span>
               </div>
             </button>
           ))}

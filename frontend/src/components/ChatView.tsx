@@ -499,24 +499,33 @@ export const ChatView: React.FC<Props> = ({
       <div className="flex-1 overflow-y-auto scrollbar-thin px-4 md:px-6 py-5 space-y-5">
         {messages.length === 0 ? (
           <div className="max-w-3xl mx-auto py-8 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-brand-500 to-orange-400 text-white flex items-center justify-center mx-auto mb-4 shadow-lg shadow-brand-500/20">
-              <Sparkles className="w-7 h-7" />
+            <div className="w-16 h-16 rounded-3xl bg-gradient-to-br from-brand-500 via-orange-500 to-amber-500 text-white flex items-center justify-center mx-auto mb-5 shadow-glow">
+              <Sparkles className="w-8 h-8" />
             </div>
-            <h2 className="text-2xl font-extrabold tracking-tight text-ink-900">
+            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight text-ink-900">
               What are you craving in {user.city}?
             </h2>
-            <p className="text-sm text-ink-500 mt-2">
-              I strictly enforce your <strong>{user.diet}</strong> diet
-              {user.allergens.length > 0 ? ` and block ${user.allergens.join(", ")}` : ""}. I always preview before placing an order.
+            <p className="text-sm text-ink-500 mt-2.5 max-w-lg mx-auto leading-relaxed">
+              Every recommendation is filtered by your{" "}
+              <span className="font-bold text-emerald-700 capitalize">{user.diet}</span> diet
+              {user.allergens.length > 0 ? (
+                <>
+                  {" "}
+                  and blocks{" "}
+                  <span className="font-bold text-red-600">{user.allergens.map((a) => a.replace("_", " ")).join(", ")}</span>
+                </>
+              ) : null}
+              . Orders always wait for your confirmation.
             </p>
-            <div className="grid sm:grid-cols-2 gap-2.5 mt-6 text-left max-w-xl mx-auto">
+            <div className="grid sm:grid-cols-2 gap-2.5 mt-7 text-left max-w-2xl mx-auto">
               {STARTER_PROMPTS.map((p) => (
                 <button
                   key={p}
                   onClick={() => sendMessage(p)}
-                  className="px-4 py-3 rounded-xl bg-white border border-stone-200 hover:border-brand-300 hover:bg-brand-50/40 text-xs font-medium text-ink-700 transition text-left shadow-sm"
+                  className="group px-4 py-3 rounded-2xl bg-white border border-stone-200/90 hover:border-brand-300 hover:bg-brand-50/40 hover:-translate-y-0.5 text-xs font-semibold text-ink-700 transition-all text-left shadow-soft hover:shadow-card flex items-center justify-between gap-2"
                 >
-                  “{p}”
+                  <span>“{p}”</span>
+                  <span className="text-brand-400 opacity-0 group-hover:opacity-100 transition text-sm shrink-0">→</span>
                 </button>
               ))}
             </div>
@@ -627,13 +636,13 @@ export const ChatView: React.FC<Props> = ({
       </div>
 
       {/* Composer */}
-      <div className="px-4 md:px-6 py-4 border-t border-stone-200/80 bg-white">
+      <div className="px-4 md:px-6 py-4 border-t border-stone-200/70 glass-bar">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             sendMessage();
           }}
-          className="flex items-center gap-2 bg-stone-50 border border-stone-200 focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100 rounded-2xl px-3 py-2 transition"
+          className="max-w-4xl mx-auto flex items-center gap-2 bg-white border border-stone-200 shadow-soft focus-within:border-brand-500 focus-within:ring-4 focus-within:ring-brand-100/80 rounded-2xl px-3 py-2 transition"
         >
           <button
             type="button"
