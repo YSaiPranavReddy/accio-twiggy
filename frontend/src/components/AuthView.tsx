@@ -15,9 +15,10 @@ import { BrandLogo } from "./BrandLogo";
 
 interface Props {
   onAuthenticated: (user: User) => void;
+  sessionNotice?: string | null;
 }
 
-export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
+export const AuthView: React.FC<Props> = ({ onAuthenticated, sessionNotice }) => {
   const [mode, setMode] = useState<"demo" | "login" | "signup">("demo");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -208,6 +209,11 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
               </div>
 
               <form onSubmit={handleSubmit} className="space-y-3">
+                {sessionNotice && !error && (
+                  <div className="text-xs font-semibold text-gold-800 bg-gold-50 border border-gold-300 rounded-xl px-3.5 py-2.5">
+                    {sessionNotice}
+                  </div>
+                )}
                 {mode !== "demo" && (
                   <>
                     {mode === "signup" && (

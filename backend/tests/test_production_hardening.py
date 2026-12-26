@@ -359,6 +359,50 @@ def test_manual_cart_edit_invalidates_group_checkout(app_and_client, make_eval_u
     assert stale.status_code == 400
 
 
+def test_reopening_group_invalidates_previous_confirmation(app_and_client, make_eval_user):
+    _app, client = app_and_client
+    _u, headers = make_eval_user(diet="veg", city="Bengaluru", budget=2000)
+    code, _did, old_cfm = _prepare_group_for_host(client, headers)
+
+    reopen = client.post(f"/api/groups/{code}/reopen", headers=headers)
+    assert reopen.status_code == 200
+    assert reopen.json()["status"] == "OPEN"
+
+    # Confirmation issued before reopening must be rejected
+    stale = client.post("/api/orders", json={"confirmation_id": old_cfm}, headers=headers)
+    assert stale.status_code == 400
+    assert stale.json()["error"]["code"] == "CONFIRMATION_USED"
+
+
+def test_preparing_second_group_reopens_first_group(app_and_client, make_eval_user):
+    _app, client = app_and_client
+    _u, headers = make_eval_user(diet="veg", city="Bengaluru", budget=2000)
+    rid, did = _pick_safe_dish(client, headers)
+
+    ga = client.post("/api/groups", json={"restaurant_id": rid, "title": "Group A"}, headers=headers).json()["code"]
+    gb = client.post("/api/groups", json={"restaurant_id": rid, "title": "Group B"}, headers=headers).json()["code"]
+    assert client.post(f"/api/groups/{ga}/items", json={"participant_name": "Host", "dish_id": did, "quantity": 1}, headers=headers).status_code == 200
+    assert client.post(f"/api/groups/{gb}/items", json={"participant_name": "Host", "dish_id": did, "quantity": 1}, headers=headers).status_code == 200
+
+    pa = client.post(f"/api/groups/{ga}/prepare-checkout", headers=headers)
+    assert pa.status_code == 200
+    cfm_a = pa.json()["confirmation_id"]
+    assert client.get(f"/api/groups/{ga}", headers=headers).json()["status"] == "CHECKOUT_PENDING"
+
+    # Preparing Group B must automatically reopen Group A and revoke cfm_a
+    pb = client.post(f"/api/groups/{gb}/prepare-checkout", headers=headers)
+    assert pb.status_code == 200
+    assert pb.json().get("reopened_previous_group_code") == ga
+    assert client.get(f"/api/groups/{ga}", headers=headers).json()["status"] == "OPEN"
+    assert client.get(f"/api/groups/{gb}", headers=headers).json()["status"] == "CHECKOUT_PENDING"
+    assert client.post("/api/orders", json={"confirmation_id": cfm_a}, headers=headers).status_code == 400
+
+    # Clearing cart now reopens Group B; neither group is stuck in CHECKOUT_PENDING
+    assert client.delete("/api/cart", headers=headers).status_code == 200
+    assert client.get(f"/api/groups/{ga}", headers=headers).json()["status"] == "OPEN"
+    assert client.get(f"/api/groups/{gb}", headers=headers).json()["status"] == "OPEN"
+
+
 def test_gemini_failure_falls_back_to_groq_and_dedupes_read_only_tools(app_and_client, make_eval_user):
     _app, client = app_and_client
     user_data, _headers = make_eval_user(diet="veg", city="Bengaluru", budget=500)

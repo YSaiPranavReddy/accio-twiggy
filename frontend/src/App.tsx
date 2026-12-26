@@ -11,7 +11,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, getStoredToken, setStoredToken } from "./api";
+import { SESSION_EXPIRED_EVENT, api, getStoredToken, setStoredToken } from "./api";
 import { AuthView } from "./components/AuthView";
 import { BrandLogo } from "./components/BrandLogo";
 import { BrowseView } from "./components/BrowseView";
@@ -54,8 +54,9 @@ export function App() {
   const [showConstraints, setShowConstraints] = useState(false);
   const [cartOpen, setCartOpen] = useState(true);
   const [showMobileCart, setShowMobileCart] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
-  const navigateTab = (next: Tab) => {
+  const navigateTab = useCallback((next: Tab) => {
     setTab(next);
     if (typeof window !== "undefined") {
       const target = next === "evals" ? "/evals" : "/";
@@ -63,7 +64,24 @@ export function App() {
         window.history.pushState({}, "", target);
       }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const onExpired = () => {
+      setStoredToken(null);
+      setUser(null);
+      setCart(null);
+      setConstraints(null);
+      setOrders([]);
+      setPrefs(null);
+      setShowProfile(false);
+      setShowConstraints(false);
+      setSessionNotice("Your session has expired. Please sign in again.");
+      navigateTab("chat");
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [navigateTab]);
 
   useEffect(() => {
     const onPop = () => setTab(initialTabFromUrl());
@@ -107,6 +125,7 @@ export function App() {
   }, [refreshAll]);
 
   const handleAuthenticated = async (u: User) => {
+    setSessionNotice(null);
     setUser(u);
     await refreshAll();
   };
@@ -118,6 +137,7 @@ export function App() {
       // ignore
     }
     setStoredToken(null);
+    setSessionNotice(null);
     setUser(null);
     setCart(null);
     setConstraints(null);
@@ -177,7 +197,7 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthView onAuthenticated={handleAuthenticated} />;
+    return <AuthView onAuthenticated={handleAuthenticated} sessionNotice={sessionNotice} />;
   }
 
   return (

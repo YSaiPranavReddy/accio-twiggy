@@ -314,10 +314,10 @@ def reopen_group_order(
     if group.status == "PLACED":
         raise AppError("GROUP_CLOSED", "This group order has already been placed.", http_status=400)
     group.status = "OPEN"
-    # Unlink host cart if still tied to this group
+    # Unlink host cart and invalidate any issued confirmations if tied to this group
     cart = commerce.get_or_create_cart(db, user)
     if cart.source_group_id == group.id:
-        cart.source_group_id = None
+        commerce._unlink_pending_group(db, user, cart)
     db.commit()
     return _serialize_group(db, group, include_menu=False, viewer_is_host=True)
 
@@ -396,6 +396,14 @@ def prepare_group_checkout(
 
     # ---------- 2. ATOMICALLY REPLACE CART & LOCK GROUP AS CHECKOUT_PENDING ----------
     try:
+        reopened_previous_group_code: str | None = None
+        if cart.source_group_id and cart.source_group_id != group.id:
+            prev_group = db.get(GroupOrder, cart.source_group_id)
+            if prev_group:
+                reopened_previous_group_code = prev_group.code
+            # Automatically reopen the previous pending group and revoke its confirmations
+            commerce._unlink_pending_group(db, user, cart)
+
         for ci in list(cart.items):
             db.delete(ci)
         cart.restaurant_id = restaurant.id
@@ -409,6 +417,8 @@ def prepare_group_checkout(
         preview = commerce.preview_order(db, user)
         preview["group_code"] = group.code
         preview["group_status"] = group.status
+        if reopened_previous_group_code:
+            preview["reopened_previous_group_code"] = reopened_previous_group_code
         return preview
     except Exception:
         db.rollback()

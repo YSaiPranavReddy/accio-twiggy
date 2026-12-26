@@ -42,6 +42,17 @@ export function setGroupParticipantToken(token: string): void {
   localStorage.setItem("twiggy_group_owner_token", token);
 }
 
+export const SESSION_EXPIRED_EVENT = "twiggy:session-expired";
+
+function handleUnauthorized(status: number, hadToken: boolean, path?: string): void {
+  if (status !== 401 || !hadToken) return;
+  if (path && (path.startsWith("/api/auth/login") || path.startsWith("/api/auth/signup"))) return;
+  setStoredToken(null);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -59,8 +70,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     json = { raw: text };
   }
   if (!resp.ok) {
+    handleUnauthorized(resp.status, Boolean(token), path);
     const err = json?.error;
-    const message = err?.message || json?.detail || `Request failed (${resp.status})`;
+    const message =
+      resp.status === 401 && token && !path.startsWith("/api/auth/login")
+        ? "Your session has expired. Please sign in again."
+        : err?.message || json?.detail || `Request failed (${resp.status})`;
     const e = new Error(message) as Error & { code?: string; suggestion?: string; status?: number };
     e.code = err?.code;
     e.suggestion = err?.suggestion;
@@ -263,8 +278,12 @@ export interface SSEHandlers {
   onEvent: (event: string, data: any) => void;
 }
 
-async function readSSEStream(resp: Response, handlers: SSEHandlers): Promise<void> {
+async function readSSEStream(resp: Response, handlers: SSEHandlers, hadToken = false): Promise<void> {
   if (!resp.ok || !resp.body) {
+    if (resp.status === 401 && hadToken) {
+      handleUnauthorized(resp.status, true);
+      throw new Error("Your session has expired. Please sign in again.");
+    }
     const errText = await resp.text();
     throw new Error(errText || `Stream failed (${resp.status})`);
   }
@@ -311,7 +330,7 @@ export async function streamChat(
     },
     body: JSON.stringify(body),
   });
-  await readSSEStream(resp, handlers);
+  await readSSEStream(resp, handlers, Boolean(token));
 }
 
 export async function streamConfirm(session_id: string, handlers: SSEHandlers): Promise<void> {
@@ -324,7 +343,7 @@ export async function streamConfirm(session_id: string, handlers: SSEHandlers): 
     },
     body: JSON.stringify({ session_id, action: "confirm" }),
   });
-  await readSSEStream(resp, handlers);
+  await readSSEStream(resp, handlers, Boolean(token));
 }
 
 export function subscribeOrderStream(
@@ -339,11 +358,15 @@ export function subscribeOrderStream(
     signal,
   })
     .then((resp) =>
-      readSSEStream(resp, {
-        onEvent: (event, data) => {
-          if (event === "order_status") onStatus(data as OrderData);
+      readSSEStream(
+        resp,
+        {
+          onEvent: (event, data) => {
+            if (event === "order_status") onStatus(data as OrderData);
+          },
         },
-      }),
+        true,
+      ),
     )
     .catch(() => {
       // Ignore abort / stream close errors
