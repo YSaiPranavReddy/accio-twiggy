@@ -21,8 +21,8 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
   const [mode, setMode] = useState<"demo" | "login" | "signup">("demo");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [name, setName] = useState("Priya Sharma");
-  const [address, setAddress] = useState("Indiranagar 100ft Road");
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
   const [city, setCity] = useState<string>("Bengaluru");
   const [diet, setDiet] = useState<string>("veg");
   const [allergens, setAllergens] = useState<string[]>(["peanut"]);
@@ -220,7 +220,8 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
                             value={name}
                             onChange={(e) => setName(e.target.value)}
                             required
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-silver-200/90 hover:border-gold-400/80 bg-white focus:border-forest-700 focus:ring-2 focus:ring-gold-300/60 outline-none text-sm text-forest-950 font-medium shadow-[inset_0_1px_2px_rgba(7,22,16,0.04)] transition"
+                            placeholder="Enter your full name"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-silver-200/90 hover:border-gold-400/80 bg-white focus:border-forest-700 focus:ring-2 focus:ring-gold-300/60 outline-none text-sm text-forest-950 font-medium placeholder:text-silver-400 placeholder:font-normal shadow-[inset_0_1px_2px_rgba(7,22,16,0.04)] transition"
                           />
                         </div>
                         <div>
@@ -231,7 +232,8 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated }) => {
                             value={address}
                             onChange={(e) => setAddress(e.target.value)}
                             required
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-silver-200/90 hover:border-gold-400/80 bg-white focus:border-forest-700 focus:ring-2 focus:ring-gold-300/60 outline-none text-sm text-forest-950 font-medium shadow-[inset_0_1px_2px_rgba(7,22,16,0.04)] transition"
+                            placeholder="Enter your delivery address"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-silver-200/90 hover:border-gold-400/80 bg-white focus:border-forest-700 focus:ring-2 focus:ring-gold-300/60 outline-none text-sm text-forest-950 font-medium placeholder:text-silver-400 placeholder:font-normal shadow-[inset_0_1px_2px_rgba(7,22,16,0.04)] transition"
                           />
                         </div>
                       </div>
