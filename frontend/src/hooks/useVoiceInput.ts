@@ -54,6 +54,27 @@ interface SpeechRecognitionWindow extends Window {
 
 const FINISH_SAFETY_TIMEOUT_MS = 3000;
 const STOP_TAIL_BUFFER_MS = 350;
+const NO_SPEECH_FALLBACK_MS = 2000;
+export const VOICE_LANG_STORAGE_KEY = "twiggy_voice_lang";
+
+export function getStoredVoiceLanguage(): VoiceLanguage {
+  if (typeof window === "undefined") return "en-IN";
+  try {
+    const raw = window.localStorage.getItem(VOICE_LANG_STORAGE_KEY);
+    return raw === "hi-IN" ? "hi-IN" : "en-IN";
+  } catch {
+    return "en-IN";
+  }
+}
+
+export function setStoredVoiceLanguage(lang: VoiceLanguage): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(VOICE_LANG_STORAGE_KEY, lang);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 const METER_BAR_COUNT = 5;
 const ZERO_LEVELS: readonly number[] = [0, 0, 0, 0, 0];
 // Speech-band bin ranges for fftSize=128 (~344–375 Hz per bin at 44.1/48 kHz)
@@ -138,7 +159,7 @@ export function splitSpeechChunks(text: string, maxLen = 140): string[] {
   const clean = text.trim();
   if (!clean) return [];
   if (clean.length <= maxLen) return [clean];
-  const sentences = clean.match(/[^.!?]+[.!?]*|[^.!?]+$/g) ?? [clean];
+  const sentences = clean.split(/(?<=(?<!\d)\.(?!\d)|[!?])\s+/);
   const chunks: string[] = [];
   let current = "";
   for (const raw of sentences) {
@@ -202,7 +223,11 @@ export interface UseVoiceInputOptions {
   lang: VoiceLanguage;
   disabled?: boolean;
   onBeforeStart?: () => void;
-  onFinalTranscript: (finalText: string, originalDraft: string) => void;
+  onFinalTranscript: (
+    finalText: string,
+    originalDraft: string,
+    hadUnconfirmedInterim: boolean,
+  ) => void;
   onCancelRestore: (originalDraft: string) => void;
 }
 
@@ -439,8 +464,12 @@ export function useVoiceInput({
       resetActiveState();
 
       const errMsg = errorTextRef.current;
-      // Always preserve BOTH finalized chunks AND any trailing interim words
-      const combined = [finalTextRef.current.trim(), interimTextRef.current.trim()]
+      const finalPart = finalTextRef.current.trim();
+      const interimPart = interimTextRef.current.trim();
+      const hadUnconfirmedInterim = Boolean(interimPart);
+      // Always preserve BOTH finalized chunks AND any trailing interim words,
+      // while flagging unconfirmed interim text so the user reviews it before sending.
+      const combined = [finalPart, interimPart]
         .filter(Boolean)
         .join(" ")
         .replace(/\s+/g, " ");
@@ -459,7 +488,7 @@ export function useVoiceInput({
       }
 
       setError(null);
-      onFinalTranscriptRef.current(combined, originalDraft);
+      onFinalTranscriptRef.current(combined, originalDraft, hadUnconfirmedInterim);
     },
     [detachRecognition, resetActiveState, stopAudioMeter],
   );
@@ -591,6 +620,11 @@ export function useVoiceInput({
 
       rec.onresult = (event: SpeechRecognitionEventLike) => {
         if (runId !== runIdRef.current || settledRef.current) return;
+        // User resumed speaking after a prior no-speech warning; cancel fallback cleanup
+        if (modeRef.current === "listening" && finishTimerRef.current !== null) {
+          window.clearTimeout(finishTimerRef.current);
+          finishTimerRef.current = null;
+        }
         let finalBuf = "";
         let interimBuf = "";
         for (let i = 0; i < event.results.length; i++) {
@@ -614,7 +648,17 @@ export function useVoiceInput({
         const hasText = Boolean(finalTextRef.current.trim() || interimTextRef.current.trim());
         const mapped = mapRecognitionError(event.error);
         if (event.error === "no-speech" && hasText) {
-          // Don't discard words already captured just because silence followed
+          // Don't discard words already captured just because silence followed,
+          // and schedule a fallback cleanup in case the browser skips onend.
+          clearFinishTimer();
+          finishTimerRef.current = window.setTimeout(() => {
+            try {
+              rec.abort();
+            } catch {
+              // Ignore abort exceptions
+            }
+            settleRun(runId);
+          }, NO_SPEECH_FALLBACK_MS);
           return;
         }
         if (event.error === "aborted") {

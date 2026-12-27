@@ -28,7 +28,9 @@ import {
 import {
   appendTranscript,
   formatReplyForSpeech,
+  getStoredVoiceLanguage,
   pickSynthesisVoice,
+  setStoredVoiceLanguage,
   splitSpeechChunks,
   useVoiceInput,
   type VoiceLanguage,
@@ -428,7 +430,11 @@ export const ChatView: React.FC<Props> = ({
   const [showTodPicks, setShowTodPicks] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>("en-IN");
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>(() => getStoredVoiceLanguage());
+  const [voiceReviewNotice, setVoiceReviewNotice] = useState<{
+    message: string;
+    uncertain: boolean;
+  } | null>(null);
   const [essentialMode, setEssentialMode] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -471,20 +477,33 @@ export const ChatView: React.FC<Props> = ({
     }
   }, []);
 
+  const selectVoiceLang = useCallback((lang: VoiceLanguage) => {
+    setVoiceLang(lang);
+    setStoredVoiceLanguage(lang);
+  }, []);
+
   const voice = useVoiceInput({
     lang: voiceLang,
     disabled: streaming,
     onBeforeStart: () => {
       stopSpeech();
+      setVoiceReviewNotice(null);
     },
-    onFinalTranscript: (finalText, originalDraft) => {
+    onFinalTranscript: (finalText, originalDraft, hadUnconfirmedInterim) => {
       setInput(appendTranscript(originalDraft, finalText));
+      setVoiceReviewNotice({
+        uncertain: hadUnconfirmedInterim,
+        message: hadUnconfirmedInterim
+          ? "Voice captured (some trailing words weren’t finalized yet). Double-check wording, quantities, allergens and budget before sending."
+          : "Voice captured. Review quantities, allergens and budget before sending.",
+      });
       window.requestAnimationFrame(() => {
         inputRef.current?.focus();
       });
     },
     onCancelRestore: (originalDraft) => {
       setInput(originalDraft);
+      setVoiceReviewNotice(null);
     },
   });
   const isVoiceBusy = voice.status !== "idle";
@@ -698,7 +717,10 @@ export const ChatView: React.FC<Props> = ({
     const msg = (textOverride ?? input).trim();
     if (!msg || streaming) return;
     voice.clearError();
-    if (!textOverride) setInput("");
+    if (!textOverride) {
+      setInput("");
+      setVoiceReviewNotice(null);
+    }
 
     const userMsgId = `u-${Date.now()}`;
     const aiMsgId = `a-${Date.now()}`;
@@ -1051,28 +1073,12 @@ export const ChatView: React.FC<Props> = ({
                         ? "Listening…"
                         : "Finishing…"}
                   </span>
-                  <div
-                    className="inline-flex items-center rounded-full border border-silver-200 bg-white p-0.5 text-[10px] font-semibold"
-                    role="group"
-                    aria-label="Voice language"
+                  <span
+                    className="px-1.5 py-0.5 rounded-full border border-silver-200 bg-white text-[10px] font-semibold text-forest-900"
+                    title={voiceLang === "en-IN" ? "English (India)" : "Hindi (India)"}
                   >
-                    {(["en-IN", "hi-IN"] as const).map((code) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => setVoiceLang(code)}
-                        disabled={voice.status === "finishing"}
-                        className={`px-1.5 py-0.5 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
-                          voiceLang === code
-                            ? "bg-forest-900 text-gold-200"
-                            : "text-silver-600 hover:text-forest-900"
-                        }`}
-                        title={code === "en-IN" ? "English (India)" : "Hindi (India)"}
-                      >
-                        {code === "en-IN" ? "EN" : "HI"}
-                      </button>
-                    ))}
-                  </div>
+                    {voiceLang === "en-IN" ? "EN" : "HI"}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <div
@@ -1156,6 +1162,33 @@ export const ChatView: React.FC<Props> = ({
               </button>
             </div>
           )}
+
+          {!isVoiceBusy && !voice.error && voiceReviewNotice && (
+            <div
+              className={`mb-2.5 rounded-xl border px-3 py-2 text-[11.5px] flex items-center justify-between gap-2 shadow-soft ${
+                voiceReviewNotice.uncertain
+                  ? "border-amber-300 bg-amber-50/95 text-amber-950"
+                  : "border-forest-200 bg-forest-50/90 text-forest-950"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Mic
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    voiceReviewNotice.uncertain ? "text-amber-700" : "text-forest-700"
+                  }`}
+                />
+                <span className="leading-snug">{voiceReviewNotice.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoiceReviewNotice(null)}
+                aria-label="Dismiss review reminder"
+                className="p-1 rounded-full text-silver-500 hover:text-forest-900 hover:bg-white/80 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         <form
@@ -1182,7 +1215,11 @@ export const ChatView: React.FC<Props> = ({
             value={input}
             readOnly={isVoiceBusy}
             onChange={(e) => {
-              if (!isVoiceBusy) setInput(e.target.value);
+              if (!isVoiceBusy) {
+                const next = e.target.value;
+                setInput(next);
+                if (!next.trim()) setVoiceReviewNotice(null);
+              }
             }}
             placeholder={
               voice.status === "starting"
@@ -1203,7 +1240,13 @@ export const ChatView: React.FC<Props> = ({
                 voice.start(input);
               }
             }}
-            disabled={streaming || voice.status === "finishing" || !voice.isSupported || !voice.isSecureContext}
+            disabled={
+              streaming ||
+              voice.status === "starting" ||
+              voice.status === "finishing" ||
+              !voice.isSupported ||
+              !voice.isSecureContext
+            }
             aria-label={
               !voice.isSupported
                 ? "Voice input not supported in this browser"
@@ -1261,13 +1304,46 @@ export const ChatView: React.FC<Props> = ({
           </button>
         </form>
 
-        <p className="max-w-4xl mx-auto mt-1.5 px-1 text-[10px] leading-snug text-silver-500">
-          {!voice.isSupported
-            ? "Voice input isn’t supported in this browser — typing and audio playback remain available."
-            : !voice.isSecureContext
-              ? "Voice input requires HTTPS or localhost — typing and audio playback remain available."
-              : "Browser speech recognition may send audio to your browser’s speech service. Only reviewed text is sent to Twiggy."}
-        </p>
+        <div className="max-w-4xl mx-auto mt-1.5 px-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <p className="text-[10px] leading-snug text-silver-500 min-w-0">
+            {!voice.isSupported
+              ? "Voice input isn’t supported in this browser — typing and audio playback remain available."
+              : !voice.isSecureContext
+                ? "Voice input requires HTTPS or localhost — typing and audio playback remain available."
+                : "Browser speech recognition may send audio to your browser’s speech service. Only reviewed text is sent to Twiggy."}
+          </p>
+          {voice.isSupported && voice.isSecureContext && (
+            <div
+              className="inline-flex items-center rounded-full border border-silver-200 bg-white p-0.5 text-[10px] font-semibold shrink-0"
+              role="group"
+              aria-label="Voice input language"
+            >
+              {(["en-IN", "hi-IN"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => selectVoiceLang(code)}
+                  disabled={isVoiceBusy || streaming}
+                  aria-pressed={voiceLang === code}
+                  className={`px-2 py-0.5 rounded-full transition disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
+                    voiceLang === code
+                      ? "bg-forest-900 text-gold-200"
+                      : "text-silver-600 hover:text-forest-900"
+                  }`}
+                  title={
+                    isVoiceBusy
+                      ? "Stop dictation to change language"
+                      : code === "en-IN"
+                        ? "English (India)"
+                        : "Hindi (India)"
+                  }
+                >
+                  {code === "en-IN" ? "EN" : "HI"}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Weather / Time-of-Day Curated Picks Modal */}
