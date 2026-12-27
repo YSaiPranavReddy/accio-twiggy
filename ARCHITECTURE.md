@@ -241,6 +241,33 @@ The stream must stay open long enough for the last transition. A fixed limit of 
 
 The reference evaluator and the agent receive the same scenario. Trust Studio compares the actual outcome with the catalog’s eligible dishes and records the result in a **Decision Receipt**.
 
+### The cost of one more option
+
+A diner wants two vegetarian portions for **₹240 or less**, delivered in **30 minutes**, and has a peanut allergy. The [fixed test catalog](backend/tests/test_trust_studio.py) puts all four dishes at the same location and sets extra fees to zero. That isolates the reason each dish fails.
+
+| Two portions | ETA | Why excluded | One change that works |
+|---|---:|---|---|
+| A · ₹250 | 25 min | ₹10 over budget | Raise the cap to ₹250 |
+| B · ₹200 | 20 min | Contains peanuts | None within the allergy rule |
+| C · ₹220 | 40 min | 10 minutes late | Allow 40 minutes |
+| D · ₹180 | 15 min | Unknown allergens | Requires reliable allergen data |
+
+The cheapest, fastest dish has missing allergen data. The evaluator excludes it before suggesting changes. **At ₹249, zero dishes qualify. At ₹250, exactly one does** with the original deadline. A diner who prefers to wait can keep the ₹240 cap and choose C instead.
+
+<details>
+<summary><strong>Reproduce the boundary and compare it with a live scenario</strong></summary>
+
+From the repository root with backend dependencies installed, run the fixed test. It needs no model key.
+
+```bash
+cd backend
+python -m pytest -q tests/test_trust_studio.py::test_deterministic_acceptance_fixture_exact_math
+```
+
+For a different catalog, [What-If](backend/app/services/trust_studio.py) evaluates both scenarios against the same snapshot and timestamp. It reports changes in eligible count, top choice, total and ETA. When the modified scenario has no matches, it checks which single constraint could change. These are suggestions for the diner. The comparison runs without a model call and leaves the cart untouched.
+
+</details>
+
 <details>
 <summary><strong>How the sandbox separates a test from a real cart</strong></summary>
 

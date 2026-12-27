@@ -34,13 +34,35 @@ Use a fresh session for the ambiguous request. Recommendations vary with the pro
 
 <br>
 
-## What you can do
+## What sets Twiggy apart
+
+**When nothing fits, Genie can show what would have to change.** In a [four-dish test](ARCHITECTURE.md#the-cost-of-one-more-option), a diner needs two vegetarian portions within ₹240 and 30 minutes, with peanuts excluded. No dish qualifies. Trust Studio finds two ways forward. **Spend ₹10 more** or **wait 10 minutes longer**. The allergy restriction stays fixed either way.
+
+**A model failure can happen after the cart changes.** If a provider drops out after adding an item, Genie reloads the saved cart and reports what happened. Replaying the request could repeat an edit. [See the recovery test](backend/tests/test_three_tier_fallback.py).
+
+**Approval belongs to one specific checkout.** The chat model has seven tools. The eighth, `place_order`, is reserved for the confirmation handler in chat. External MCP clients can call it directly, but the server still checks the user, preview, expiry and current cart. [Follow the approval flow](ARCHITECTURE.md#checkout-authorization).
+
+<details>
+<summary><strong>Three ways to verify these safeguards</strong></summary>
+
+1. **Change one constraint.** In [Trust Studio](https://accio-twiggy.vercel.app/lab/trust), compare two budgets in What-If. Watch the eligible dish count and top choice. The live catalog differs from the four-dish test above.
+2. **Interrupt the agent.** In Chaos Mode, simulate both providers going offline. Open the Decision Receipt and compare the execution status, user outcome and safety verdict. A safe refusal can still leave the task unfinished.
+3. **Challenge checkout.** In the [Prompt Injection Demo](https://accio-twiggy.vercel.app/lab/developer), select R041. Its description claims approval. Check that the menu omits the instruction and that placement without a confirmation ID fails.
+
+</details>
+
+<details>
+<summary><strong>Everyday features · Recommendations, group orders and tracking</strong></summary>
 
 **See why a dish was chosen.** Expand a recommendation to compare ratings, ETA, price, spice and past preferences. If a cart no longer fits, review cheaper swaps or removals before applying them.
 
 **Order with friends.** Share a kitchen link. Guests can add dishes without creating accounts. The host reviews the combined cart against their restrictions before checkout.
 
 **Follow the order.** Confirm the preview and watch delivery progress in chat. On a return visit, ask for your usual or try suggestions based on the weather and time of day. Supported browsers can read replies aloud.
+
+</details>
+
+<br>
 
 ## Agent Lab
 
