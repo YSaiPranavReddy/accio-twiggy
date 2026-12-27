@@ -978,11 +978,17 @@ export const ChatView: React.FC<Props> = ({
                     className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                       voice.status === "listening"
                         ? "bg-forest-700 motion-safe:animate-pulse"
-                        : "bg-gold-500"
+                        : voice.status === "starting"
+                          ? "bg-amber-500 motion-safe:animate-pulse"
+                          : "bg-gold-500"
                     }`}
                   />
                   <span className="text-xs font-semibold text-forest-950">
-                    {voice.status === "listening" ? "Listening…" : "Finishing…"}
+                    {voice.status === "starting"
+                      ? "Starting mic…"
+                      : voice.status === "listening"
+                        ? "Listening…"
+                        : "Finishing…"}
                   </span>
                   <div
                     className="inline-flex items-center rounded-full border border-silver-200 bg-white p-0.5 text-[10px] font-semibold"
@@ -1064,7 +1070,9 @@ export const ChatView: React.FC<Props> = ({
               <p className="text-xs text-forest-900/90 leading-snug break-words">
                 {voice.transcript || (
                   <span className="text-silver-500 italic">
-                    Speak your order — transcript will appear in the box to review before sending.
+                    {voice.status === "starting"
+                      ? "Opening microphone — wait a moment before speaking…"
+                      : "Speak your full order, then tap Stop to review before sending."}
                   </span>
                 )}
               </p>
@@ -1116,9 +1124,11 @@ export const ChatView: React.FC<Props> = ({
               if (!isVoiceBusy) setInput(e.target.value);
             }}
             placeholder={
-              isVoiceBusy
-                ? "Listening… review text before sending"
-                : "Ask Genie: 'spicy veg under ₹300 within 30 min'..."
+              voice.status === "starting"
+                ? "Starting microphone…"
+                : isVoiceBusy
+                  ? "Listening… review text before sending"
+                  : "Ask Genie: 'spicy veg under ₹300 within 30 min'..."
             }
             aria-label="Message Genie"
             className="flex-1 min-w-0 bg-transparent outline-none text-sm text-forest-950 placeholder:text-silver-400 read-only:text-silver-600"
@@ -1138,11 +1148,13 @@ export const ChatView: React.FC<Props> = ({
                 ? "Voice input not supported in this browser"
                 : !voice.isSecureContext
                   ? "Voice input requires HTTPS or localhost"
-                  : voice.status === "listening"
-                    ? "Stop voice dictation"
-                    : voice.status === "finishing"
-                      ? "Finishing voice dictation"
-                      : `Start voice input (${voiceLang})`
+                  : voice.status === "starting"
+                    ? "Starting microphone"
+                    : voice.status === "listening"
+                      ? "Stop voice dictation"
+                      : voice.status === "finishing"
+                        ? "Finishing voice dictation"
+                        : `Start voice input (${voiceLang})`
             }
             aria-pressed={isVoiceBusy}
             title={

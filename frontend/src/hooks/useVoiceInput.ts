@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type VoiceLanguage = "en-IN" | "hi-IN";
-export type VoiceStatus = "idle" | "listening" | "finishing";
+export type VoiceStatus = "idle" | "starting" | "listening" | "finishing";
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript: string;
@@ -35,6 +35,7 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   maxAlternatives: number;
   onstart: (() => void) | null;
+  onaudiostart?: (() => void) | null;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
@@ -51,7 +52,8 @@ interface SpeechRecognitionWindow extends Window {
   webkitAudioContext?: typeof AudioContext;
 }
 
-const FINISH_SAFETY_TIMEOUT_MS = 2500;
+const FINISH_SAFETY_TIMEOUT_MS = 3000;
+const STOP_TAIL_BUFFER_MS = 350;
 const METER_BAR_COUNT = 5;
 const ZERO_LEVELS: readonly number[] = [0, 0, 0, 0, 0];
 // Speech-band bin ranges for fftSize=128 (~344–375 Hz per bin at 44.1/48 kHz)
@@ -208,6 +210,7 @@ export function useVoiceInput({
   const errorTextRef = useRef<string | null>(null);
   const settledRef = useRef(false);
   const finishTimerRef = useRef<number | null>(null);
+  const stopTailTimerRef = useRef<number | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -270,10 +273,13 @@ export function useVoiceInput({
 
       let stream: MediaStream;
       try {
+        // Keep DSP disabled on the analyser-only stream so it does not duck or contend
+        // with the browser recognizer's microphone processing pipeline.
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
           },
         });
       } catch {
@@ -366,11 +372,16 @@ export function useVoiceInput({
       window.clearTimeout(finishTimerRef.current);
       finishTimerRef.current = null;
     }
+    if (stopTailTimerRef.current !== null) {
+      window.clearTimeout(stopTailTimerRef.current);
+      stopTailTimerRef.current = null;
+    }
   }, []);
 
   const detachRecognition = useCallback((rec: SpeechRecognitionLike | null) => {
     if (!rec) return;
     rec.onstart = null;
+    rec.onaudiostart = null;
     rec.onresult = null;
     rec.onerror = null;
     rec.onend = null;
@@ -394,10 +405,11 @@ export function useVoiceInput({
       resetActiveState();
 
       const errMsg = errorTextRef.current;
-      const combined = (finalTextRef.current.trim() || interimTextRef.current.trim()).replace(
-        /\s+/g,
-        " ",
-      );
+      // Always preserve BOTH finalized chunks AND any trailing interim words
+      const combined = [finalTextRef.current.trim(), interimTextRef.current.trim()]
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s+/g, " ");
       const originalDraft = originalDraftRef.current;
 
       if (errMsg) {
@@ -447,8 +459,7 @@ export function useVoiceInput({
   }, [clearFinishTimer, detachRecognition, stopAudioMeter]);
 
   const stop = useCallback(() => {
-    if (modeRef.current !== "listening") return;
-    stopAudioMeter();
+    if (modeRef.current !== "listening" && modeRef.current !== "starting") return;
     const rec = recognitionRef.current;
     if (!rec) {
       settleRun(runIdRef.current);
@@ -456,22 +467,35 @@ export function useVoiceInput({
     }
 
     const activeRunId = runIdRef.current;
+    const wasListening = modeRef.current === "listening";
     modeRef.current = "finishing";
     setStatus("finishing");
     clearFinishTimer();
-    finishTimerRef.current = window.setTimeout(() => {
-      try {
-        rec.abort();
-      } catch {
-        // Ignore abort exceptions
-      }
-      settleRun(activeRunId);
-    }, FINISH_SAFETY_TIMEOUT_MS);
 
-    try {
-      rec.stop();
-    } catch {
-      settleRun(activeRunId);
+    const triggerStop = () => {
+      if (activeRunId !== runIdRef.current || settledRef.current) return;
+      stopAudioMeter();
+      finishTimerRef.current = window.setTimeout(() => {
+        try {
+          rec.abort();
+        } catch {
+          // Ignore abort exceptions
+        }
+        settleRun(activeRunId);
+      }, FINISH_SAFETY_TIMEOUT_MS);
+
+      try {
+        rec.stop();
+      } catch {
+        settleRun(activeRunId);
+      }
+    };
+
+    if (wasListening) {
+      // Brief tail buffer catches the last syllable spoken as Stop is pressed
+      stopTailTimerRef.current = window.setTimeout(triggerStop, STOP_TAIL_BUFFER_MS);
+    } else {
+      triggerStop();
     }
   }, [clearFinishTimer, settleRun, stopAudioMeter]);
 
@@ -510,7 +534,8 @@ export function useVoiceInput({
       try {
         rec = new Ctor();
         rec.lang = lang;
-        rec.continuous = false;
+        // Keep continuous=true so brief mid-sentence pauses don't clip the trailing words
+        rec.continuous = true;
         rec.interimResults = true;
         rec.maxAlternatives = 1;
       } catch {
@@ -518,12 +543,17 @@ export function useVoiceInput({
         return;
       }
 
-      rec.onstart = () => {
-        if (runId !== runIdRef.current || settledRef.current) return;
+      const markListening = () => {
+        if (runId !== runIdRef.current || settledRef.current || modeRef.current !== "starting") {
+          return;
+        }
         modeRef.current = "listening";
         setStatus("listening");
         void startAudioMeter(runId);
       };
+
+      rec.onstart = markListening;
+      rec.onaudiostart = markListening;
 
       rec.onresult = (event: SpeechRecognitionEventLike) => {
         if (runId !== runIdRef.current || settledRef.current) return;
@@ -547,9 +577,14 @@ export function useVoiceInput({
 
       rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
         if (runId !== runIdRef.current || settledRef.current) return;
+        const hasText = Boolean(finalTextRef.current.trim() || interimTextRef.current.trim());
         const mapped = mapRecognitionError(event.error);
+        if (event.error === "no-speech" && hasText) {
+          // Don't discard words already captured just because silence followed
+          return;
+        }
         if (event.error === "aborted") {
-          if (modeRef.current === "finishing" && (finalTextRef.current || interimTextRef.current)) {
+          if (modeRef.current === "finishing" && hasText) {
             return;
           }
           if (!errorTextRef.current) {
@@ -569,8 +604,9 @@ export function useVoiceInput({
       };
 
       recognitionRef.current = rec;
-      modeRef.current = "listening";
-      setStatus("listening");
+      // Show "starting" until the browser confirms the mic stream is actually capturing
+      modeRef.current = "starting";
+      setStatus("starting");
       setTranscript("");
 
       try {
