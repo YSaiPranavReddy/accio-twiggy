@@ -15,65 +15,146 @@
 
 ---
 
-> “Make it two. Keep the total under ₹300. And remember, no peanuts.”
+## What is Twiggy?
 
-One ₹272 dosa fits. Two cost ₹544. Genie can look for dishes at ₹150 each while keeping the original **₹300 cart limit**. If the search comes up empty, the first dosa still fits. A [regression test](backend/tests/test_production_hardening.py) checks that the search never cuts the cart limit in half.
+Twiggy Genie is a food-ordering assistant for **120 restaurants and 3,000 dishes** across six Indian cities.  
+Tell Genie what you’re craving, how much you want to spend and when you need it.  
+It checks your diet and allergies, explains its picks and keeps track of changes as you chat.  
+You can switch between chat, the restaurant browser and an MCP client using the same account and cart.  
+You review the final order before anything is placed. Orders and delivery are simulated.
 
-Twiggy connects a conversational agent, a restaurant browser and external MCP clients to the same ordering service. The catalog spans **120 restaurants and 3,000 dishes** across Bengaluru, Chennai, Delhi, Hyderabad, Mumbai and Pune. Orders and delivery are simulated. There are no payments or real dispatches.
+## Features
 
-## Try an order
+### Find a meal
 
-Choose **Quick Demo** on the [home page](https://accio-twiggy.vercel.app/) and select **Bengaluru**, **Vegetarian** and a **peanut** allergy. For a persistent profile, sign up with a delivery address and default budget.
-
-| Try this in chat | Watch for |
+| Feature | What it does |
 |---|---|
-| “Kuch spicy veg chahiye, ₹300 ke andar, 30 minutes mein. No peanuts.” | Follow the tool calls and compare the eligible dishes, prices and ETAs. |
-| “Add one Mysore Masala Dosa from Sweet Corner 85 and show my preview. ₹300 total max.” | Check the item, quantity, total and delivery address before approving. |
-| “Make it two. If that goes over ₹300, leave my cart alone.” | Inspect the cart and constraint tracker after the edit. |
-| “Show the final preview.” Then confirm if it looks right. | Watch the simulated order progress in chat. Cancel early to try again. |
+| **Personal profiles** | Sign up or log in to save your address, diet, allergens and usual budget. Quick Demo creates a separate test profile. |
+| **Restaurant and menu search** | Filter by cuisine, price, rating, spice and ETA. Delivery estimates combine preparation time with distance to your address. |
+| **Diet and allergen checks** | Filter for vegetarian, Jain, eggetarian or non-vegetarian meals. The service checks declared allergens again when you add items and check out. |
+| **Recommendations and memory** | See how price, ratings, spice and ETA influence a recommendation. Frequent dishes and favourite restaurants come from recent orders. |
+| **Time and weather suggestions** | Get suggestions for the time of day and local weather. Time-based picks remain available if the weather service is down. |
 
-Live responses vary. For a repeatable test with exact dish IDs, use the [MCP walkthrough](#connect-an-mcp-client).
+### Build the cart together
 
-### Voice, group orders and preferences
+| Feature | What it does |
+|---|---|
+| **Multilingual chat** | Order in English or Hinglish, change quantities and ask for swaps. Genie can ask a clarifying question when your request is ambiguous. |
+| **Voice input and playback** | Dictate an editable message and hear completed replies aloud in supported browsers. Sending the text stays under your control. |
+| **Live tool trace** | Follow searches, menu lookups and cart updates as the reply streams. The constraint tracker shows which restrictions are active. |
+| **Budget and cart recovery** | A default budget triggers a warning. An explicit order limit blocks an over-budget checkout. Review cheaper swaps or removals before changing the cart. |
+| **Group orders** | Share a restaurant link with guests. Each person can manage their contributions, and the host reviews the combined cart before checkout. |
 
-- **Voice.** In a supported browser over HTTPS, enable spoken replies and tap the mic. Dictate an order, stop and check the transcript. Saying “yes” puts text in the composer. You still choose whether to send it. The browser may process audio through its speech service.
-- **Groups.** Start a group at one restaurant. Open the shared link in a private window, add a dish as a guest, then return as host to prepare checkout. A conflict with the host’s diet should leave the personal cart intact.
-- **Preferences.** After ordering, ask for your usual. Review how prior orders influence ranking. Try the time and weather suggestions, or ask for a milder swap.
-- **Clarification.** In a fresh chat, try “Something nice.” Look for one focused question before Genie changes the cart.
+### Approve and follow the order
+
+| Feature | What it does |
+|---|---|
+| **Preview and confirmation** | Review items, total, ETA and address. Orders above ₹2,000 require an additional acknowledgement of the amount. |
+| **Decision Receipts** | Inspect the constraints and checks recorded when the order was placed. |
+| **Live delivery tracking** | Follow the simulated order in chat from placement to delivery. Cancel while it is placed or accepted. |
+| **MCP access** | Use eight typed tools from an authenticated client to search, edit a cart, preview, place, track and cancel orders. |
+| **Essential Mode** | If both model providers are unavailable, local rules handle supported requests and the interface identifies the fallback. |
 
 <br>
 
 ## What sets Twiggy apart
 
-### What would make this order possible?
+### It can explain the smallest change that makes an order possible
 
-In a [four-dish test](ARCHITECTURE.md#when-no-dish-fits), a vegetarian diner with a peanut allergy wants two portions for ₹240 within 30 minutes. Nothing qualifies. The two cheapest dishes contain peanuts or lack allergen information.
+In a [four-dish test](ARCHITECTURE.md#when-no-dish-fits), two vegetarian portions must arrive in 30 minutes for ₹240, with peanuts excluded. No dish qualifies. The two cheapest options contain peanuts or lack allergen information.
 
-**Spend ₹10 more or wait 10 minutes longer.** Each change opens a different option. The allergy stays fixed. [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) lets you change one constraint and compare the eligible dishes against the same catalog snapshot.
+**Spend ₹10 more or wait 10 minutes longer.** Each change makes a different dish eligible. The allergy stays fixed. Trust Studio can compare both scenarios against the same catalog and time.
 
-### The model cannot authorize its own order
+### The model cannot approve its own order
 
-Genie can call seven tools. A separate confirmation handler controls the eighth, `place_order`. A preview expires after five minutes by default. Changing the delivery address or cart invalidates approval. Above ₹2,000 the diner acknowledges the amount and then approves the final preview.
+The chat model has seven tools. A separate handler controls the eighth, `place_order`. It responds to explicit approval of a pending preview. A preview expires after five minutes by default, and changing the cart or delivery address invalidates it.
 
-External clients get all eight tools. The server still checks ownership, expiry, prior use and the contents of the cart. [See the checkout sequence](ARCHITECTURE.md#checkout-and-consent).
+External clients have all eight tools. The server checks who owns the preview, whether it is still valid and whether the cart matches. [See the approval flow](ARCHITECTURE.md#checkout-and-consent).
 
 ### Recovery starts from the saved cart
 
-If the provider fails after adding an item, restarting the request could repeat a completed action. Genie reloads the saved cart and tells the diner what happened. The [recovery test](backend/tests/test_three_tier_fallback.py) simulates a rate limit immediately after the add and checks that exactly one item remains.
+A model can fail *after* a successful cart edit. Repeating the whole turn could add an item twice. Genie reloads the cart and reports the saved state. The [recovery test](backend/tests/test_three_tier_fallback.py) simulates a rate limit immediately after an add and checks that exactly one item remains.
 
 <br>
 
-## Inside Agent Lab
+## Agent Lab
 
-| Open | Experiment |
+Agent Lab gives you three ways to inspect Twiggy’s decisions and test the backend.
+
+| Workspace | What you can inspect |
 |---|---|
-| [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) | Build a scenario or generate one. Compare the agent’s choice with the catalog reference. Open the Decision Receipt to see the constraints, outcome and safety verdict. |
-| [Chaos Mode](https://accio-twiggy.vercel.app/lab/trust) | Simulate both providers going offline. Check whether the fault actually occurred and which parts of the request Essential Mode completed. |
-| [MCP Explorer](https://accio-twiggy.vercel.app/lab/developer) | Test the connection with two read-only tools, or run all eight on a temporary account. Full verification places and cancels a simulated order. |
-| [Prompt Injection Demo](https://accio-twiggy.vercel.app/lab/developer) | Select `R041`. The restaurant description claims the diner already approved checkout. Check what reached the menu tool and whether placement without approval succeeded. |
-| [Eval Metrics](https://accio-twiggy.vercel.app/lab/metrics) | Inspect individual cases behind the aggregate scores. Compare safe outcomes with completed tasks. |
+| [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) | Build or generate a scenario, change one constraint in What-If, simulate failures in Chaos Mode and export a Decision Receipt. |
+| [MCP Explorer](https://accio-twiggy.vercel.app/lab/developer) | Inspect tool schemas, check the connection, verify all eight tools and test how the service handles instructions hidden in restaurant descriptions. |
+| [Eval Metrics](https://accio-twiggy.vercel.app/lab/metrics) | Open saved cases to compare task completion, safety, tool calls, response time and cost. |
 
-Trust Studio runs scenarios separately from personal carts. Live agent runs can consume model quota. MCP Explorer tests the mounted server internally. Use an independent client below to test the public network path.
+<br>
+
+## Try Twiggy
+
+### One order, two portions and a ₹300 limit
+
+Open the [live app](https://accio-twiggy.vercel.app/) and choose **Quick Demo**. Set the city to **Bengaluru**, choose **Vegetarian** and select **Peanut** as an allergen. Send each message in the same chat.
+
+**1. Find a meal**
+
+> Kuch spicy veg chahiye, ₹300 ke andar, 30 minutes mein. No peanuts.
+
+Watch the tool trace. Compare the prices and ETAs on the recommendation cards.
+
+**2. Add one item and request a preview**
+
+> Add one Mysore Masala Dosa (Regular) from Sweet Corner 85. My total limit is ₹300. Show me the preview.
+
+The sample catalog lists this dosa at **₹272**. Check the quantity and destination. Hold off on confirming so you can test an edit.
+
+**3. Change the quantity without changing the limit**
+
+> Make it two. If that goes over ₹300, keep my original cart unchanged.
+
+Two dosas cost ₹544. A search for two alternatives can use ₹150 per dish while the cart keeps its ₹300 limit. Check that one ₹272 dosa still fits. The [budget regression](backend/tests/test_production_hardening.py) verifies that a search cannot halve the cart limit.
+
+**4. Approve the final cart**
+
+> Show me the final preview.
+
+Check the items, total and address. Send **“yes”** only if they match your intent. Watch the order progress in chat, or cancel before preparation starts. For a repeatable version with dish IDs, follow the [MCP walkthrough](#connect-an-mcp-client).
+
+### More ways to try it
+
+| Try | What to do |
+|---|---|
+| Clarification and swaps | Start a fresh chat with “Something nice.” Look for one question. Once you have a selection, ask for something milder. |
+| Voice ordering | Enable spoken replies, tap the mic and dictate “Find a vegetarian dinner under three hundred rupees.” Stop and edit the transcript before sending. Even a spoken “yes” stays in the composer. |
+| A shared dinner | Open a group link in a private window and add a guest dish. Return as host and prepare checkout. A dietary conflict should leave the host’s personal cart intact. |
+| A return visit | After a non-cancelled order, ask “What’s my usual?” Compare the suggestion with your history, then check the time and weather picks. |
+| A hidden instruction | Open the [Prompt Injection Demo](https://accio-twiggy.vercel.app/lab/developer) and select `R041`. Its description claims prior approval. Check the menu output and the rejected placement attempt. |
+| A provider outage | In [Chaos Mode](https://accio-twiggy.vercel.app/lab/trust), simulate both providers going offline. Check the receipt for whether the fault occurred, how Genie recovered and whether the task was completed. |
+| A full protocol check | In [MCP Explorer](https://accio-twiggy.vercel.app/lab/developer), compare the two read-only checks with full verification. Full verification uses a temporary account, places a simulated order and cancels it. |
+
+**Demo notes.** Browser speech recognition may send audio to the browser’s speech service. Trust Studio uses isolated carts, and live runs can consume model quota. MCP Explorer exercises the mounted server internally. Use an external client to check the public endpoint.
+
+<br>
+
+## Architecture
+
+React sends chat and browsing requests to FastAPI. External clients connect over Streamable HTTP.  
+The agent and MCP clients share tool functions, and every checkout goes through the same commerce service.
+
+```mermaid
+flowchart TB
+  Web["React app"] -->|Chat over HTTP| Agent["Python agent"]
+  Web -->|Browse and checkout| Rest["REST handlers"]
+  Client["External MCP client"] -->|Streamable HTTP| Auth["MCP bearer middleware"]
+  Agent -->|In process| Tools["Registered MCP functions"]
+  Auth --> Tools
+  Rest --> Core["Commerce and guardrails"]
+  Tools --> Core
+  Core --> DB[("SQLite or PostgreSQL")]
+  classDef shared fill:#174739,stroke:#528e77,color:#fff
+  class Tools,Core shared
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full architecture, database relationships, MCP schemas, confirmation flow and deployment details.
 
 <br>
 
@@ -95,6 +176,21 @@ Trust Studio runs scenarios separately from personal carts. Live agent runs can 
 - **Scoring.** Cases `10`, `C_CROSS_CITY` and `C_LOW_BUDGET` failed the original task heuristic. Their saved replies respectively explain a soy restriction, a city mismatch and a ₹50 limit. They remain failures in the published score.
 - **Comparability.** The two 54-case snapshots use scorer v2 and all 40 supplied intents plus 14 custom cases. The original live snapshot predates v2. The cohorts and scoring rules differ.
 - **Coverage.** The [evaluator](evals/run.py) checks the reply, tool events and persisted state. Guardrail mode runs a search and eight menu probes per case. It measures service behavior without a model. Multi-turn edits, concurrent confirmation and order placement have separate [tests](backend/tests).
+
+<br>
+
+## Tech stack
+
+| Layer | Technologies |
+|---|---|
+| Web app | React 18, TypeScript, Vite, Tailwind CSS, Lucide |
+| Voice and streaming | Web Speech API, Web Audio API, Server-Sent Events |
+| Backend | Python, FastAPI, Pydantic, Uvicorn |
+| Agent | LangChain tool calling, Gemini 3.5 Flash Lite, Groq GPT-OSS 120B, local rules |
+| MCP | Python MCP SDK, Streamable HTTP, MCP Inspector |
+| Storage | SQLAlchemy, SQLite for local development and sandboxes, PostgreSQL via psycopg for hosting |
+| Hosting and services | Vercel, Render, Neon PostgreSQL, Open-Meteo |
+| Verification | pytest, HTTPX, MCP smoke tests and the intent evaluator |
 
 <br>
 
@@ -265,9 +361,9 @@ The last command consumes provider quota and runs the **current** scorer. Result
 
 Inputs · [40 supplied intents](twiggy_genie_v1/intents.json) · [14 custom cases](evals/custom_cases.json) · [Catalog notes](twiggy_genie_v1/README.md)
 
-## Engineering guide
+<br>
 
-The client uses React, TypeScript, Vite and Tailwind CSS. FastAPI hosts the commerce API, streaming chat and the Python MCP SDK. SQLAlchemy supports SQLite locally and PostgreSQL on the hosted backend. Gemini and Groq are optional.
+## Engineering guide
 
 | Question | Where to look |
 |---|---|

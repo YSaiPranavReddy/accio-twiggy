@@ -415,4 +415,4 @@ python backend/scripts/cleanup_demo_accounts.py --dry-run --max-age-hours 24
 3. Complete an order in a temporary profile. Verify streaming status, cancellation and receipt retrieval under the same identity.
 4. Check voice input on a physical device, including denied permission and cancelling a draft. Rehearse typed input as the fallback.
 
-[Return to the demo](README.md#try-an-order) · [Run the verification suite](README.md#run-locally)
+[Return to the demo](README.md#try-twiggy) · [Run the verification suite](README.md#run-locally)
