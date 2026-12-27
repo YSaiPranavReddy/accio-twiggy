@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Dish, Restaurant
+from app.services.constants import VALID_ALLERGENS
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,12 @@ def seed_dataset(db: Session, data_dir: Path | None = None) -> dict[str, int]:
 
     rests_data = json.loads(rests_path.read_text(encoding="utf-8"))
     dishes_data = json.loads(dishes_path.read_text(encoding="utf-8"))
+
+    # An explicit empty list is different from a missing declaration.
+    for dish in dishes_data:
+        tags = dish.get("allergens")
+        if not isinstance(tags, list) or any(tag not in VALID_ALLERGENS for tag in tags):
+            raise ValueError(f"Missing or invalid allergen declaration for {dish.get('id')}")
 
     existing_rest_ids = set(db.scalars(select(Restaurant.id)).all())
     for r in rests_data:
@@ -60,7 +67,7 @@ def seed_dataset(db: Session, data_dir: Path | None = None) -> dict[str, int]:
                     veg_type=d["veg_type"],
                     jain_friendly=bool(d.get("jain_friendly", False)),
                     spice_level=int(d.get("spice_level", 0)),
-                    allergens=list(d.get("allergens", [])),
+                    allergens=list(d["allergens"]),
                     price=int(d["price"]),
                     prep_minutes=int(d["prep_minutes"]),
                     rating=float(d.get("rating", 4.0)),

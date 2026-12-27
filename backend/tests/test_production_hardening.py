@@ -458,3 +458,42 @@ def test_gemini_failure_falls_back_to_groq_and_dedupes_read_only_tools(app_and_c
         assert done_ev["cache_hits"] == 1
     finally:
         db.close()
+
+
+def test_two_portion_search_cannot_halve_cart_cap(make_eval_user):
+    from app.services import commerce
+
+    class PriceSearch:
+        used = False
+
+        def bind_tools(self, _tools):
+            return self
+
+        def stream(self, _messages):
+            if self.used:
+                yield AIMessageChunk(content="Kept your original dosa.")
+                return
+            self.used = True
+            yield AIMessageChunk(content="", tool_calls=[
+                {"name": "view_cart", "args": {}, "id": "view"},
+                {"name": "get_menu", "args": {"restaurant_id": "R085", "max_price": 300}, "id": "menu"},
+                {"name": "search_restaurants", "args": {"max_price": 150, "max_eta": 30, "min_spice": 4}, "id": "find1"},
+                {"name": "search_restaurants", "args": {"max_price": 150, "max_eta": 30}, "id": "find2"},
+            ])
+
+    account, _ = make_eval_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+    with get_session_factory()() as db:
+        user = db.get(User, account["user_id"])
+        session = ChatSession(user_id=user.id, title="Dosa edit")
+        db.add(session)
+        db.commit()
+        commerce.add_to_cart(db, user, dish_id="D2114", quantity=1)
+        commerce.preview_order(db, user, max_total=300)
+        with patch("app.agent.graph.build_llm_candidates", return_value=[("gemini:test", PriceSearch())]):
+            events = list(run_chat_turn(db, user, session, "Make it two, but keep the same ₹300 total cap. If that is impossible, keep my original cart unchanged."))
+        assert len([e for e in events if e["event"] == "tool_result"]) == 4
+        db.expire_all()
+        cart = commerce.view_cart(db, user)
+        assert cart["max_total_cap"] == 300
+        assert cart["item_count"] == 1 and cart["total"] == 272
+        assert commerce.preview_order(db, user)["ready_to_place"]

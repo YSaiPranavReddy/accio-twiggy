@@ -78,6 +78,7 @@ def test_concurrent_first_login_cart_and_constraints(make_eval_user):
         ("less spicy paneer", None, None, None, "mild", None, None),
         ("mild curry", None, None, None, "mild", None, None),
         ("not spicy please", None, None, None, "mild", None, None),
+        ("keep the same ₹300 total cap", 300, None, None, None, None, None),
         ("make it two", None, None, 2, None, None, None),
         ("order 3 bowls", None, None, 3, None, None, None),
         ("no peanuts and dairy", None, None, None, None, None, ["dairy", "peanut"]),

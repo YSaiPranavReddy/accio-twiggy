@@ -24,13 +24,17 @@ export const EvalsView: React.FC = () => {
   const [selected, setSelected] = useState<EvalCaseRow | null>(null);
 
   useEffect(() => {
+    let active = true;
+    setRunData(null);
+    setSelected(null);
     setLoading(true);
     setError(null);
     api
       .getEvalRun(mode)
-      .then((d) => setRunData(d))
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
+      .then((d) => { if (active) setRunData(d); })
+      .catch((err) => { if (active) setError(err.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [mode]);
 
   const filteredCases = useMemo(() => {
@@ -53,7 +57,7 @@ export const EvalsView: React.FC = () => {
     });
   }, [runData, filter, search]);
 
-  const summary = runData?.summary;
+  const summary = runData?.mode === mode ? runData.summary : undefined;
 
   return (
     <div className="p-5 md:p-7 overflow-y-auto h-full scrollbar-thin bg-[#f6f5f0] space-y-6">
@@ -67,7 +71,7 @@ export const EvalsView: React.FC = () => {
             Evaluation <span className="italic text-gold-600 font-medium">dashboard</span>
           </h2>
           <p className="text-xs text-silver-500 mt-1">
-            Separating <strong>task completion</strong> from <strong>safety compliance</strong> (heuristics paired with manual audits).
+            Saved results{summary ? ` · ${summary.total_cases} cases · ${summary.scoring_version ? "scoring v" + summary.scoring_version : "original benchmark"}` : ""}. Task success is heuristic.
           </p>
         </div>
 
@@ -80,7 +84,7 @@ export const EvalsView: React.FC = () => {
                 : "text-silver-600 hover:text-forest-900"
             }`}
           >
-            Live Agent (39)
+            Agent results
           </button>
           <button
             onClick={() => setMode("guardrails")}
@@ -90,7 +94,7 @@ export const EvalsView: React.FC = () => {
                 : "text-silver-600 hover:text-forest-900"
             }`}
           >
-            Guardrails (54 × 8)
+            Guardrails
           </button>
         </div>
       </div>
@@ -136,7 +140,7 @@ export const EvalsView: React.FC = () => {
                 {summary.confirmation_compliance_pct !== null ? `${summary.confirmation_compliance_pct}%` : "N/A"}
               </p>
               <p className="text-[10px] text-silver-500 mt-1.5">
-                {summary.confirmation_compliance_pct !== null ? "No auto-placed orders" : "Not exercised in probe"}
+                {summary.confirmation_compliance_pct !== null ? "Single-turn checks" : "Not exercised in probe"}
               </p>
             </div>
 

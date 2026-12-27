@@ -94,7 +94,7 @@ def _build_system_prompt(user: User, cart_data: dict, prefs: dict) -> str:
         "or 'paneer biryani' in Pune), say so honestly and offer the closest real alternatives in their city. "
         "When search_restaurants returns 'alternatives' with 'violated_constraints', explicitly state which "
         "constraints are relaxed (price/ETA/cuisine/spice) and ask for the user's approval — NEVER silently relax an explicit budget.\n"
-        "6. When the user specifies a price limit like 'under 300', pass max_price to search_restaurants AND max_total to preview_order.\n"
+        "6. When the user specifies a price limit like 'under 300', pass max_price to search_restaurants AND max_total to preview_order. For multiple portions, max_price is per dish and max_total is the full user cap. Never send a divided cap to preview_order.\n"
         "7. 'Spicy' means min_spice=4. Allergen terms like peanuts/milk/prawns map to peanut/dairy/shellfish. "
         "If an unknown allergen is mentioned, ask the user to clarify.\n"
         "8. For multi-turn edits ('make it two', 'swap paneer for something less spicy'), use add_to_cart "
@@ -826,8 +826,8 @@ def run_chat_turn(
                     if tname == "search_restaurants" and res_dict.get("ok"):
                         # Feature 2: reflect search tool filters in live Constraint Tracker
                         tool_updates: dict[str, Any] = {}
-                        if targs.get("max_price") is not None:
-                            tool_updates["max_budget"] = targs["max_price"]
+                        # max_price filters one dish. Only user constraints and checkout
+                        # may set the total cap, even when a search divides it by quantity.
                         if targs.get("max_eta") is not None:
                             tool_updates["max_eta"] = targs["max_eta"]
                         if targs.get("min_spice") is not None:
@@ -846,7 +846,11 @@ def run_chat_turn(
                         try:
                             sc_now = dict(session.session_constraints or {})
                             rec_qty = int(sc_now.get("target_quantity") or 1)
-                            rec_max = targs.get("max_price") or sc_now.get("max_budget")
+                            # Recommendation scoring expects a line total, not a unit price.
+                            rec_max = sc_now.get("max_budget")
+                            if targs.get("max_price") is not None:
+                                line_limit = int(targs["max_price"]) * rec_qty
+                                rec_max = min(rec_max, line_limit) if rec_max is not None else line_limit
                             rec_data = get_explainable_recommendations(
                                 db,
                                 user,

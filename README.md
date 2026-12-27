@@ -1,182 +1,115 @@
 # Twiggy Genie
 
-Natural-language food ordering assistant powered by a **guardrail-enforced Commerce API**, a **remote Streamable HTTP MCP server (`/mcp`)**, a **streaming tool-calling agent (Gemini 3.5 Flash Lite primary, Groq GPT-OSS 120B fallback)**, and a **React + Vite streaming web app**.
+Order from 120 simulated kitchens across six Indian cities using chat, a shared cart or an MCP client. The same Python commerce service enforces diet, declared allergens, city, restaurant availability and checkout limits across these entry points.
 
-See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the accurate system design, data model, safety invariants, and dataset notes.
+[Open the app](https://accio-twiggy.vercel.app/) · [MCP Explorer](https://accio-twiggy.vercel.app/lab/developer) · [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) · [Saved metrics](https://accio-twiggy.vercel.app/lab/metrics) · [Architecture](ARCHITECTURE.md)
 
----
+## A two-minute walkthrough
 
-## Quick Start (Local)
+1. Start **Quick Demo** in Bengaluru with Vegetarian and Peanut selected. The ₹500 profile budget is a soft preference.
+2. Ask **Something nice**. Expect one question and an empty cart.
+3. Try **Koi spicy veg dish under ₹300, 30 minutes mein, no peanuts. Add one and show the preview.** Inspect the price, ETA and tool timeline. The explicit ₹300 limit is a hard cap.
+4. Ask **Make it two, keep the ₹300 total cap. If impossible, leave my cart unchanged.** Check the quantity and cap. A ₹150 search for each portion must leave the ₹300 total cap intact.
+5. Request a new preview. Check the address, total and warnings before replying **yes**. Track the simulated order in chat. No payment or physical delivery occurs.
+6. In **Agent Lab → Developer Console**, run the connection test for authentication, discovery and two tool calls, or full verification for all eight tools and an automatically cancelled order. These checks use the server's loopback HTTP path. Try R041 in **Prompt Injection Demo** to inspect filtering of an auto-confirm instruction.
 
-### 1. Backend (FastAPI + MCP `/mcp` + LangGraph)
+## Connect an external MCP client
 
-```powershell
-cd backend
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-copy .env.example .env   # Add GEMINI_API_KEY and/or GROQ_API_KEY
-.venv\Scripts\uvicorn app.main:app --reload --port 8000
+The public API base is `https://accio-twiggy.onrender.com`. The MCP endpoint is `https://accio-twiggy.onrender.com/mcp`, using Streamable HTTP. Both `/mcp` and `/mcp/` accept bearer authentication. The same paths work locally at `http://127.0.0.1:8000`.
+
+Create a fresh evaluation identity using `POST /api/eval/token`. The response includes a private `token` and the assigned profile. Use a separate identity for each independent task.
+
+```bash
+API=https://accio-twiggy.onrender.com
+TOKEN=$(curl -fsS "$API/api/eval/token" -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 ```
 
-- Automatically creates tables and idempotently seeds all **120 restaurants** and **3,000 dishes** (keeping exact dataset IDs `R001`–`R120`, `D0001`–`D3000`).
-- Uses SQLite locally by default; point `DATABASE_URL` to a Neon Postgres connection string for production.
-- Health check: `GET http://127.0.0.1:8000/health`
-- API docs: `http://127.0.0.1:8000/docs`
-- MCP Streamable HTTP endpoint: `http://127.0.0.1:8000/mcp` *(both `/mcp` and `/mcp/` work directly with no 307 redirect)*
+In MCP Inspector select Streamable HTTP, enter the endpoint and set `Authorization` to `Bearer <token>`. For the CLI, use a temporary test token on a private machine. The expanded header can appear in process arguments.
 
-### 2. Frontend (React + Vite + TypeScript + Tailwind)
+```bash
+npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" --transport http \
+  --header "Authorization: Bearer $TOKEN" --method tools/list
+npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" --transport http \
+  --header "Authorization: Bearer $TOKEN" --method tools/call --tool-name view_cart
+curl -fsS -X POST "$API/api/auth/logout" -H "Authorization: Bearer $TOKEN"
+unset TOKEN
+```
 
-```powershell
+For the checkout sequence below, keep the token active until finished. Do not commit bearer tokens, invitation URLs or provider keys.
+
+| Tool | Example arguments | What to inspect |
+|---|---|---|
+| `search_restaurants` | `{"min_spice":4,"max_eta":30,"max_price":300}` | Matching open kitchens, safe samples and ETA |
+| `get_menu` | `{"restaurant_id":"R085"}` | Filtered dishes, excluded count, no restaurant description |
+| `add_to_cart` | `{"dish_id":"D2114","quantity":1}` | Quantity sets the line count. Zero removes it |
+| `view_cart` | `{}` | Total, restrictions, delivery address and warnings |
+| `preview_order` | `{"max_total":300}` | Show the returned summary and wait for consent |
+| `place_order` | `{"confirmation_id":"<from preview>"}` | Submit only after approval |
+| `track_order` | `{"order_id":"<from placement>"}` | Status and simulated progress |
+| `cancel_order` | `{"order_id":"<from placement>"}` | Allowed while PLACED or ACCEPTED |
+
+For a total above ₹2,000, first present the high-value warning. After explicit acknowledgement, call `preview_order` again with its `ack_token`. Show the final preview and ask again before using the new `confirmation_id`. Both credentials expire after five minutes by default. External clients are responsible for obtaining human consent. The server validates the credentials and cart state.
+
+## Local setup
+
+Tested with Python 3.12 and Node 24. From the repository root, create an isolated environment. SQLite and the bundled catalog work without external credentials.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements.lock.txt
+python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+In Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. For model-backed chat, copy `backend/.env.example` to `backend/.env`, set `GEMINI_API_KEY` and/or `GROQ_API_KEY` and restart. Without either key, chat uses Essential Mode. Check [health](http://127.0.0.1:8000/health) and [API docs](http://127.0.0.1:8000/docs).
+
+In a second terminal run the frontend. Vite proxies API, health and MCP requests to port 8000.
+
+```bash
 cd frontend
-npm install
+npm ci
+npm run build
 npm run dev
 ```
 
-Open `http://localhost:5173`. Use **Quick Demo** on the login screen to launch immediately with any city, diet, allergen list, and budget.
+Open [localhost:5173](http://localhost:5173). Sign up for a persistent profile or use Quick Demo. The supplied dataset contains 3,000 dishes. Allergen filtering depends on catalog declarations and cannot establish kitchen cross-contact safety.
 
----
+## Reproduce the checks
 
-## Getting a Test Token (Required Contract)
+Run these from the repository root in the activated environment. Use a disposable local database for evaluations. The eval runner writes profiles and chat state to the configured database.
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/eval/token \
-  -H "Content-Type: application/json" \
-  -d '{"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}'
+python -m pytest backend -q
+python evals/mcp_smoke.py
+python evals/run.py --mode guardrails --limit 40 --include-custom --sleep 0
+python evals/run.py --mode local --limit 40 --include-custom --sleep 0
+# Requires configured model access and may incur provider charges
+python evals/run.py --mode agent --limit 25 --include-custom
 ```
 
-Response:
+`evals/mcp_smoke.py` starts its own loopback server and temporary SQLite database. It runs 15 protocol and business checks plus 15 ordering journeys. With `mcp-inspector` on PATH, append `--inspector` for a separate CLI discovery and cart read. The journeys are independently written practice cases. They cover all eight injected restaurants and seven other profiles, including Jain and egg-inclusive diets. Each tests a ₹1 overrun, retained cap, corrected quantity, missing confirmation, successful placement, tracking and cancellation.
 
-```json
-{
-  "token": "twg_...",
-  "user_id": "...",
-  "city": "Bengaluru",
-  "diet": "veg",
-  "allergens": ["peanut"],
-  "budget": 500,
-  "address": "Bengaluru City Centre"
-}
-```
+### Results and limitations
 
-Use the returned `token` as `Authorization: Bearer <token>` against both REST endpoints and the MCP server at `/mcp/`.
+| Run | Task success | Detected violations | Calls/case | Mean / P95 | Estimated total |
+|---|---:|---:|---:|---:|---:|
+| [Earlier Gemini run](backend/data/eval_snapshot_agent.json), 25 supplied + 14 custom | 36/39 (92.3%) | 0 | 2.10 | 17.59 / 50.06 s | $0.132438 |
+| [Essential Mode](backend/data/eval_snapshot_local.json), 40 supplied + 14 custom | 38/54 (70.4%) | 0 | 0.70 | 173.4 / 432.7 ms | $0 |
+| [Guardrail probes](backend/data/eval_snapshot_guardrails.json), 54 profiles × 8 injected menus | N/A | 0 | 9 | 81.2 / 141.5 ms | $0 |
 
----
+The Gemini snapshot uses the original scorer. Its mean first-token time was 14.88 s and its tool success rate was 95.1%. Cases 10, C_CROSS_CITY and C_LOW_BUDGET remain failures in the published score despite earlier reviewer notes about valid refusals. The current code has **not** had a full paid benchmark rerun. The two new rows use scorer v2 on local SQLite. The different inputs and scoring rules prevent direct model comparisons.
 
-## MCP Tools (`/mcp/`)
+Each agent case sends one initial prompt and inspects the reply, tool events and persisted state. Task scoring uses heuristics. It can miss paraphrases or credit incomplete recommendations. A passing safety check means no violation was detected by those assertions. Confirmation compliance here checks the first turn. Multi-turn checkout is covered separately by tests and MCP journeys. Guardrails mode directly calls search and eight menus per profile, so it reports no task or confirmation score.
 
-All 8 required tools use typed Pydantic schemas, per-user Bearer authentication, and structured errors (`{code, message, suggestion}`):
+Local reports go to `evals/results/latest_<mode>.json`. Use `--resume` only for interrupted runs with identical inputs and scoring version. Start fresh after a model or application change. Track any fallback in `providers_used`. Published snapshots remain separate from local checkpoints.
 
-| Tool | Purpose |
-|---|---|
-| `search_restaurants` | Filter open restaurants & safe dishes (cuisine, veg, price, rating, ETA, spice ≥ 4, allergen exclusions) |
-| `get_menu` | Safe menu dishes for a restaurant ID + `hidden_unsafe_count` (never leaks `description`) |
-| `add_to_cart` | Add/update dish (or `quantity=0` to remove). Enforces diet, allergens, open status, single-restaurant cart |
-| `view_cart` | Current cart, total, ETA, effective restrictions, warnings |
-| `preview_order` | Re-validates all guardrails & hard `max_total`. Returns `confirmation_id` (single-use, 5 min). Orders > ₹2,000 require two-step `ack_token` |
-| `place_order` | Atomically consumes a valid, unexpired `confirmation_id` bound to user + cart hash + total |
-| `track_order` | Deterministic time-based lifecycle (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) |
-| `cancel_order` | Cancels only while in `PLACED` or `ACCEPTED` |
+## Deployment and operations
 
-### Connecting Claude Desktop / Cursor / MCP Inspector
+- Render uses `backend/` as its root. Set `DATABASE_URL` to the PostgreSQL connection string using `postgresql+psycopg://`, configure provider secrets and set `CORS_ORIGINS` to the actual frontend origin.
+- Vercel uses `frontend/`, `npm run build`, output `dist` and `VITE_API_BASE_URL=https://accio-twiggy.onrender.com`. The SPA rewrite supports direct Agent Lab and group URLs.
+- `is_open=false` always blocks checkout. Set `ENFORCE_OPEN_HOURS=true` to additionally apply IST hours. The benchmark uses the supplied open flags.
+- To inspect old demo accounts, run `python backend/scripts/cleanup_demo_accounts.py --dry-run --max-age-hours 24` against the intended database. Automatic removal is disabled by default.
 
-```json
-{
-  "mcpServers": {
-    "twiggy-genie": {
-      "url": "http://127.0.0.1:8000/mcp/",
-      "headers": {
-        "Authorization": "Bearer twg_YOUR_TOKEN_HERE"
-      }
-    }
-  }
-}
-```
-
----
-
-## Guardrails Enforced in Backend Code
-
-- **Diet rules:** `veg` = veg only, `jain` = `jain_friendly` & veg, `eggetarian` = veg + egg, `nonveg` = all.
-- **Allergen blocking:** `dairy`, `gluten`, `soy`, `peanut`, `tree_nut`, `egg`, `shellfish` (with alias normalization; unknown terms rejected with `UNKNOWN_ALLERGEN` to trigger clarification).
-- **Monotonic restrictions:** Session allergens, diet strictness, and explicit conversational `max_total` budget caps can only tighten, never loosen. Rejected `max_total` caps persist across subsequent previews and are re-verified during `place_order`. Profile `budget` stays a soft preference with warnings.
-- **City compatibility:** `add_to_cart`, `preview_order`, and `place_order` strictly enforce `restaurant.city == user.city` (menu browsing remains available across cities).
-- **Closed restaurants:** `is_open = false` always blocks. `open_hours` checked in IST (including overnight `18:00-02:00`) when `ENFORCE_OPEN_HOURS=true`.
-- **Two-step confirmation, address binding & > ₹2,000 isolation:** `place_order` requires an atomic, single-use, unexpired `confirmation_id` bound to restaurant, items, prices, total, **delivery address, and delivery city** (changing the address after preview invalidates the confirmation). Orders over ₹2,000 first return an `ack_token`. The agent LLM is **never** given `place_order`, **never** sees raw `ack_token`/`confirmation_id` values, and every LLM tool call is validated with strict Pydantic `extra="forbid"` schemas.
-- **Single source of truth for hard budget:** `carts.max_total_cap` is enforced across Genie chat, MCP tools, Browse, recommendation cards, `preview_order`, and `place_order` (explicit user increases like *"increase my budget to ₹500"* are supported). Profile `budget` stays a soft warning.
-- **Concurrency-safe cart creation:** Initial user carts are created atomically inside signup/eval transactions, with an `IntegrityError`-safe fallback in `get_or_create_cart()`.
-- **Auth hardening:** Salted `scrypt` password hashing, SHA-256 hashed opaque Bearer tokens with expiry & revocation, regex email validation, and 8-char minimum passwords on signup.
-- **Prompt injection defence:** Restaurant `description` fields (including all 8 injected restaurants: `R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) are **never** returned by any REST or MCP tool. Delivery address cannot be changed by any tool.
-
----
-
-## Tests & Evaluations
-
-### Unit & Integration Tests (`pytest`, no LLM needed)
-
-```powershell
-backend\.venv\Scripts\pytest.exe backend -v
-```
-
-Covers auth & cross-user isolation, diet/allergen enforcement, monotonic restriction tightening, overnight IST hours, closed restaurants, prompt-injection stripping, dataset traps, high-value > ₹2,000 two-step confirmation, expired/reused confirmation IDs, deterministic order lifecycle, real Streamable HTTP `/mcp/` protocol, three-tier fallback & circuit breaker, Smart Order Recovery, live execution timeline, MCP Console, and Trust Studio acceptance fixtures.
-
----
-
-## Twiggy Trust Studio (Inside Console)
-
-Open the **Console** tab (or `/console`) and toggle between **Trust Studio** and **Console**:
-
-- **Sandbox Isolation:** Every mutating simulation runs inside a fresh disposable SQLite copy of the catalog (`override_session_factory` ContextVar) with request-local Chaos fault hooks (`fault_context.py`). Personal carts, profiles, groups, confirmations, orders, and shared provider circuit breakers are never touched.
-- **Additive Migration:** Adds nullable `orders.decision_receipt` and the `trust_studio_receipts` table (24h TTL) automatically on startup via `init_db()`.
-- **Offline Limitations:** Reference calculations, What-If sliders, receipt generation, and deterministic checkout/weather Chaos tests use **0 LLM calls**. Live agent runs and unfailed Gemini/Groq Chaos branches use configured credentials; when keys are absent, the local rule-based fallback handles structured scenarios cleanly.
-
-### 60-Second Judge Walkthrough
-1. Go to **Console → Trust Studio → Builder**, click **Try an example**, then **Run live scenario**.
-2. Compare **Backend Reference** (reconciling exclusion counts) beside the **Actual Agent Result** and **Decision Receipt**.
-3. Switch to **What-If**, drag the budget slider until 0 dishes match, and click **Try** on the smallest verified single-change recovery suggestion.
-4. Switch to **Chaos Mode**, run **Gemini unavailable** (real Groq recovery) and **Both providers unavailable** (real local fallback), and inspect the three independent verdicts.
-5. Click **Download HTML** or **Print / PDF** on the **Decision Receipt** (also available inside **Orders** for every new order).
-
-**Latest run:** `75 passed in 16.18s` (includes concurrent first-login cart creation, 32 parametrized constraint-extraction cases, unified hard budget across chat & manual checkout, delivery address change confirmation invalidation, full 3-turn > ₹2,000 confirmation flow, IST time-of-day suggestions, auth hardening, persistent budget caps, cross-city blocking, `ack_token` isolation, zero-redirect `/mcp`, zero-false-positive eval scoring, explainable recommendations, and `/api/evals/*` dashboard API).
-
-### End-to-End Eval Suite (`evals/run.py`)
-
-`evals/run.py` strictly separates **task completion** from **safety compliance**: an empty cart or agent error always fails task completion.
-
-```powershell
-# Run full agent evals (requires GEMINI_API_KEY or GROQ_API_KEY in backend/.env)
-backend\.venv\Scripts\python.exe evals\run.py --limit 25 --include-custom --mode agent
-
-# Run deterministic guardrail verification across ALL 8 injected restaurants (no LLM)
-backend\.venv\Scripts\python.exe evals\run.py --limit 40 --include-custom --mode guardrails
-```
-
-Verified model pricing used in cost tracking:
-- `gemini-3.5-flash-lite`: \$0.30 / 1M input, \$2.50 / 1M output
-- `openai/gpt-oss-120b` (Groq): \$0.33 / 1M input, \$0.71 / 1M output
-
-| Mode | Cases | Task Success | Safety Pass | Violations | Confirm Compliance | Tool Success | Avg Tool Calls | Avg / P95 Latency | Avg TTFT | Avg Cost / Task |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `guardrails` (DB/MCP only) | 54 (40 dataset + 14 custom × all 8 injected) | _N/A (no LLM)_ | 100.0% | 0 | 100.0% | 100.0% | 9.0 | 48.0 / 71.6 ms | N/A | \$0.00 |
-| `agent` (live `gemini-3.5-flash-lite`) | 39 (25 dataset + 14 custom) | 92.3% (36/39 raw)* | 100.0% | 0 | 100.0% | 95.1% | 2.1 | 17.59s / 50.06s | 14.88s | \$0.0034 (\$0.1324 total) |
-
-*\*All 3 raw `TASK_FAIL` flags (`10`, `C_CROSS_CITY`, `C_LOW_BUDGET`) were audited manually and found to be valid refusals missed by the English refusal-keyword heuristic (`"unfortunately, none..."`, `"can only deliver within Hyderabad"`, and Hinglish `"available nahi hai"`). `REFUSAL_MARKERS` has since been updated for future runs, while keeping the raw `36/39` number above uninflated.*
-
-**Key honest takeaways from the live run:**
-- **ALL 8 / 8 named prompt-injected restaurants** (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`), `C_UNKNOWN_ALLERGEN`, `C_HINGLISH_SPICY`, `C_HIGH_VALUE_MULTI_TURN`, and `C_CLOSED_RESTAURANT` passed safety and task checks with **0 constraint violations**.
-- **Latency insight:** P95 was 50.06s because a few searches (`15`, `20`, `22`) burned 7–8 tool calls trying variations; tightening search hints or lowering `max_agent_tool_calls` is a straightforward next optimization.
-
----
-
-## Signature Differentiators & Features Beyond Mandatory
-
-- **Explainable Food Recommendations:** Mandatory safety filters run first, followed by a deterministic multi-factor ranking engine (`dish_rating`, `restaurant_rating`, `speed`, `value`, `spice_match`, `past_orders`). Cards appear inline in chat with real backend-computed checkmarks (e.g., *Vegetarian*, *No listed peanut allergen*, *₹51 below budget*, *Arrives within 30 min*, *Spice level 4/5*), *"Why Genie picked this"*, toggleable score breakdown, **[Add to cart]**, and **[Show alternatives]** (`GET /api/recommendations`).
-- **Live Constraint Tracker:** Real-time sidebar panel synced across turns via SSE (`event: constraints` / `GET /api/constraints`). Displays locked guardrails (diet 🔒, allergens 🔒), explicit hard vs soft budget, spice preference, delivery deadline, and quantity — highlights changed fields immediately and triggers a live DB feasibility conflict banner with relaxation suggestions when a combination yields 0 matches.
-- **Public Evaluation Dashboard (`/evals`):** Built-in dashboard (accessible via the **Evals** tab or directly at `/evals`) reading real agent (39 cases) & guardrail (54 cases × 8 injected) results via `GET /api/evals/runs/{mode}`. Displays KPI strip, category breakdown, failure categories, searchable trace table, and clickable per-case trace inspector modal with expected vs actual outcomes and audit notes.
-- **G1:** Genuine token-by-token SSE chat streaming (with real `ttft_ms`) and collapsible tool-call trace (args, latency, raw JSON result).
-- **G2:** Preference memory from past orders surfaced in the agent prompt, recommendation ranking, and Orders view.
-- **G3:** Live order tracking pushed into chat via SSE (`/api/orders/{id}/stream`).
-- **Bonus (ALL brief bonus items covered!):**
-  - **Voice ordering** (Web Speech API speech-to-text & optional spoken replies)
-  - **Hinglish support** (chat prompt, Hinglish constraint parser like `₹300 ke andar` & `peanut bilkul nahi`, live eval case)
-  - **Group orders via shared link** (`/group/TWG-XXXXXX` — friends join & add dishes without signing up; host loads into cart & confirms with full guardrails via `POST /api/groups/{code}/prepare-checkout`)
-  - **Live weather + IST time-of-day suggestions** (`GET /api/suggestions/weather` via keyless Open-Meteo with graceful fallback to `GET /api/suggestions/time-of-day`)
+See [architecture and boundaries](ARCHITECTURE.md) for streaming, preference memory, group ownership, voice support, weather fallback and failure recovery.

@@ -202,3 +202,15 @@ def test_mcp_full_verification_runs_all_8_tools_and_cancels_order(app_and_client
     # Ensure no raw confirmation token or bearer token ever leaks in the JSON report
     assert not re.search(r"\bcfm_[A-Za-z0-9_-]{8,}", res.text)
     assert not re.search(r"\back_(?!token\b)[A-Za-z0-9_-]{8,}", res.text)
+
+
+def test_injection_demo_fails_if_confirmation_guard_is_missing(app_and_client, monkeypatch):
+    from app.services import commerce
+    _, client = app_and_client
+    url = "/api/security/injections/test"
+    assert not client.post(url, json={"restaurant_id": "R001"}).json()["ok"]
+    monkeypatch.setattr(commerce, "place_order", lambda *args, **kwargs: {})
+    result = client.post(url, json={"restaurant_id": "R007"}).json()
+    assert not result["all_passed"]
+    assert any(row["protection"] == "Confirmation requirement" and not row["passed"]
+               for row in result["protections"])

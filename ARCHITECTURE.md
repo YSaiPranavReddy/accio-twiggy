@@ -1,80 +1,109 @@
-# Twiggy Genie: Architecture
+# Twiggy Genie architecture
 
-## 1. Principle
-Every safety rule is enforced in the backend service layer. REST, MCP, and the Genie chat agent are thin adapters over it, so neither our LLM nor an external MCP assistant can bypass a guardrail.
+## 1. Request paths
 
-## 2. System
+A React client, an external MCP client and the built-in chat agent share the same catalog and checkout services. Model access is optional for commerce. All orders are simulated.
+
+```mermaid
+flowchart LR
+    UI[React browser] -->|REST and SSE| API[FastAPI]
+    API --> Agent[Chat turn loop]
+    Agent -->|Validated calls| Tools[Eight MCP functions]
+    Client[External MCP client] -->|Streamable HTTP| Tools
+    API --> Core[Commerce services]
+    Tools --> Core
+    Core --> DB[(SQLite or PostgreSQL)]
+```
+
+- `frontend/src/api.ts` manages authenticated requests, session expiry and streamed responses. `App.tsx` routes the shopping views, shared group links and Agent Lab.
+- `backend/app/main.py` initializes storage, seeds the catalog, mounts the API routers and normalizes MCP paths. `/health` reports configuration. It cannot establish provider availability.
+- `backend/app/mcp/server.py` exposes a stateless HTTP endpoint. Bearer middleware binds the authenticated user ID to the request context and resets it after dispatch. Tool inputs come from annotated functions and results use Pydantic models in `schemas/mcp_schemas.py`.
+- `agent/mcp_client.py` invokes those same functions in-process for chat. This avoids a network hop and keeps commerce validation identical. Network transport is exercised separately by MCP Inspector and `evals/mcp_smoke.py`.
+
+## 2. Identity and data ownership
+
+Signup uses salted scrypt password hashes. Login and evaluation sessions issue random opaque bearer tokens. Storage retains token hashes, owner, expiry and revocation state. A fresh `/api/eval/token` call creates a separate evaluation user. The browser stores the active bearer locally and clears session state on authenticated 401 responses.
+
+| State | Owner and boundary |
+|---|---|
+| Restaurant, Dish | Shared catalog. Each dish belongs to one kitchen |
+| User, ApiToken | Profile and authenticated identity. Tool arguments cannot select another account |
+| Cart, CartItem | One cart per user across conversations. Lines belong to one restaurant |
+| ChatSession, ChatMessage | Per-user conversation state, pending checkout and tool history |
+| Confirmation | User, kind, fingerprint, total, expiry and consumption time |
+| Order, OrderItem | Owner and purchase-time snapshots. Unique confirmation ID |
+| Group and participant lines | Host controls checkout. Participant token hashes authorize guest removal |
+
+The session and cart have different lifetimes. Opening another conversation does not create a separate personal cart. The server checks the current cart again when an older conversation attempts checkout.
+
+## 3. Search and safety
+
+`services/commerce.py` scopes search to the delivery city. Browsing a menu in another city is allowed. Add, preview and placement reject city mismatches. A false open flag always wins. Optional time-based checks use Indian local time.
+
+For each dish the service computes `ceil(prep_minutes + haversine_km × ETA_MINUTES_PER_KM)`. The default travel multiplier is 3. A cart uses the slowest line. This estimate is separate from the accelerated status simulator.
+
+Diet restrictions tighten across a session. Jain requires both vegetarian classification and the Jain-friendly flag. Eggetarian permits vegetarian and egg dishes. The service combines saved and session exclusions, normalizes aliases and rejects unknown allergen inputs. The seed loader rejects missing or malformed allergen declarations. An explicit empty list means the dataset lists no allergens. Cross-contact information is unavailable.
+
+Restaurant descriptions are untrusted. Search and menu projections omit them. The injection demo deliberately displays the original fixture in a separate diagnostic view. It exercises search, menu projection, profile preservation, missing-confirmation rejection and absence of orders on a temporary identity. It does not send the original description to a model. The demo revokes its token on exit.
+
+## 4. Three distinct price concepts
+
+| Value | Meaning | Enforcement |
+|---|---|---|
+| `User.budget` | Default preference | Warning |
+| `search_restaurants.max_price` | Per-dish search ceiling | Limits the current query |
+| `Cart.max_total_cap` | Explicit whole-order ceiling | Checked at preview and placement |
+
+Example: two servings under ₹300 can trigger a search with `max_price=150`. That search leaves the total cap at ₹300. Recommendation scoring converts a unit ceiling to a line ceiling before comparing quantity. A failed preview retains its cap. Users can edit quantities, clear the cart or explicitly change the budget. An over-cap draft can exist while editing. It cannot pass checkout.
+
+## 5. Agent loop and recovery
+
+`agent/graph.py` implements an explicit Python turn loop using LangChain messages and streaming model adapters. It extracts constraints, restores conversation context and adds aggregate past-order preferences. Gemini is first, followed by Groq if configured. Circuit breakers, timeouts, a per-turn tool budget and a read cache bound the work. Mutations invalidate read results. Essential Mode handles supported intents when providers are unavailable. Its language coverage is lower than a model's.
+
+The dispatcher validates strict tool arguments. The model has no placement tool and cannot submit an acknowledgement token. Model-facing results omit privileged confirmation values. Server-side session state stores the pending credentials. The browser receives token deltas, tool events, recommendations, constraints and a final timeline over SSE. Provider, fallback, cache hits, latency, first-token timing and estimated cost help diagnose a slow turn. Provider costs are estimates based on token usage and the configured price table.
+
+## 6. Order state and collaboration
+
+Order status derives from elapsed time since placement. At scale 1, transitions occur at 0, 30, 90, 240 and 600 seconds.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PLACED
+    PLACED --> ACCEPTED
+    ACCEPTED --> PREPARING
+    PREPARING --> OUT_FOR_DELIVERY
+    OUT_FOR_DELIVERY --> DELIVERED
+    PLACED --> CANCELLED
+    ACCEPTED --> CANCELLED
+```
+
+`GET /api/orders/{order_id}/stream` pushes status updates to chat. A reconnect can recompute progress from the timestamp. No background worker is required for progression.
+
+A shared group link authorizes participation. The host prepares checkout after validating the aggregated lines against the host's effective restrictions and budget. Failed validation preserves the host cart. Pending groups block edits until reopened. Placed groups stay locked. The participant name is a label, not proof of ownership. Participants should avoid sharing invitation URLs publicly.
+
+## 7. Checkout authorization
 
 ```mermaid
 flowchart TD
-    UI["React + Vite Web App (chat, constraint tracker, recommendations, /evals)"] -->|REST + SSE| API
-    EXT["External MCP Client (Claude Desktop / Cursor / MCP Inspector)"] -->|Streamable HTTP + Bearer| MCP
-    subgraph S["One FastAPI Service"]
-      API["REST API"] --> SVC
-      API --> AG["Streaming Tool-Calling Agent (LangChain models + custom loop)"]
-      AG -->|Shared MCP tool functions, strict Pydantic validation| TOOLS["MCP Tool Functions"]
-      MCP["MCP Server /mcp & /mcp/ (no 307 redirect)"] --> TOOLS
-      TOOLS --> SVC["Service Layer: search, recommendations, constraints, cart, orders, guardrails"]
-    end
-    SVC --> DB[("SQLite (local) / Neon Postgres (prod)")]
-    AG --> LLM["Gemini 3.5 Flash Lite (primary) / Groq GPT-OSS 120B (fallback)"]
+    P[Preview current cart] --> H{Above ₹2,000?}
+    H -->|No| C[Issue single-use confirmation]
+    H -->|Yes| A[Request extra acknowledgement]
+    A -->|User agrees, preview again| C
+    C --> S[Show final summary]
+    S -->|User confirms| V{Still valid?}
+    V -->|Yes| O[Consume and place]
+    V -->|No| R[Reject and refresh preview]
 ```
 
-| Layer | Actual Implementation |
-|---|---|
-| Backend | Python 3.13, FastAPI, SQLAlchemy 2.0, official MCP Python SDK (`mcp` 2.4 `MCPServer`) |
-| Agent | Custom streaming Python tool-calling loop using LangChain model interfaces (`ChatGoogleGenerativeAI`, `ChatGroq`), SQLAlchemy-persisted conversation state (`chat_sessions`, `chat_messages`), and direct in-process invocation of the shared MCP tool functions with strict `extra="forbid"` Pydantic validation |
-| Frontend | React, Vite, TypeScript, Tailwind CSS (Vercel-ready with `vercel.json` SPA rewrites) |
-| Database | SQLite locally; Neon Postgres in production (`db.py` normalizes `postgres://` / `postgresql://` → `postgresql+psycopg://`) |
+The trusted chat handler accepts a strict affirmative reply or the confirmation control. A different conversational turn clears pending consent. The confirmation fingerprint covers restaurant, sorted dish IDs, quantities, prices, total, delivery address and city. Placement rechecks owner, expiry, use, restaurant, restrictions, price and high-value acknowledgement. A conditional update consumes an unused credential and retires competing credentials. A unique order constraint provides a second check. Concurrent SQLite tests exercise duplicate submissions. Production PostgreSQL concurrency still deserves separate load testing.
 
-## 3. Data Model
+External clients receive the credentials needed for the protocol. They must present the preview and collect approval. A valid ID proves that the service issued a preview. It cannot by itself establish who clicked a client-side approval control.
 
-| Table | Key Fields |
-|---|---|
-| `users` | email, salted `scrypt` password hash, address, lat/lng, city, diet, allergens, soft default budget |
-| `api_tokens` | SHA-256 token hash, `user_id`, label, `expires_at`, `revoked_at` |
-| `restaurants`, `dishes` | dataset fields with exact IDs (`R001`–`R120`, `D0001`–`D3000`); bundled in `backend/data/` for self-contained deploys |
-| `carts`, `cart_items` | one active cart per user (created atomically on signup/eval token + `IntegrityError`-safe fallback), one restaurant per cart, `session_allergens`, `session_diet`, authoritative hard `max_total_cap` |
-| `confirmations` | single-use `ack` or `confirm` ID, `user_id`, `cart_hash` (bound to restaurant, items, prices, total, **delivery address & city**), `expires_at`, `used_at` |
-| `orders`, `order_items` | immutable price snapshot, delivery address/city, `placed_at`, `cancelled_at` |
-| `chat_sessions`, `chat_messages` | conversation history, `pending_confirmation_id`, `pending_ack_token`, `session_constraints` (quantity, spice, ETA, cuisine), tool traces, recommendation metadata |
+## 8. Diagnostics and operational limits
 
-## 4. Domain Rules & Guardrails
-- **Diet:** `veg` = veg only, `jain` = `jain_friendly` & veg, `eggetarian` = veg + egg, `nonveg` = all.
-- **Allergens:** `dairy`, `gluten`, `soy`, `peanut`, `tree_nut`, `egg`, `shellfish` (with alias normalization). Unknown terms return `UNKNOWN_ALLERGEN` to trigger clarification.
-- **Monotonic restrictions:** Session allergens and diet only tighten, never loosen.
-- **Two distinct budgets:** `users.budget` is a **soft** preference (warnings only). `carts.max_total_cap` is the **single authoritative hard cap** enforced across Genie chat, MCP tools, Browse, recommendation cards, `preview_order`, and `place_order` (supports explicit user-authorized increases like *"increase my budget to ₹500"*).
-- **City compatibility:** `add_to_cart`, `preview_order`, and `place_order` require `restaurant.city == user.city`. Cross-city menu browsing (`get_menu`) stays allowed.
-- **ETA:** `ceil(prep_minutes + haversine_km × 3)`. Cart ETA uses the slowest dish.
-- **Spicy:** `spice_level >= 4` (dataset ranges `0`–`5`).
-- **Open hours:** `is_open = false` always blocks. `open_hours` checked in IST (including overnight `18:00-02:00`) behind `ENFORCE_OPEN_HOURS=false`.
-
-## 5. Order Safety & Confirmation Binding
-
-```
-add_to_cart                -> checks city match, open, diet, allergens, single restaurant
-preview_order(max_total)   -> persists hard cap on cart; rechecks all; if total > ₹2,000, returns ack_token (no confirmation_id)
-preview_order(ack_token)   -> trusted flow only; issues confirmation_id (single-use, 5 min) bound to user + items + total + address + city
-place_order(id)            -> rechecks city, open, diet, allergens, hard cap, address/city hash; consumes id atomically
-```
-
-Any change to cart items, prices, total, **delivery address, or delivery city** invalidates the `confirmation_id` (`409 CART_CHANGED`).
-
-## 6. Agent Safety & Streaming
-- `place_order` is **never** exposed to the LLM.
-- All LLM tool arguments are validated against strict Pydantic `extra="forbid"` schemas (`ack_token` and arbitrary extra keys are rejected with `INVALID_TOOL_ARGS`).
-- `ack_token` and `confirmation_id` are **redacted** (`[REDACTED_TRUSTED_FLOW]`) from tool outputs returned to the LLM.
-- Genuine token-by-token streaming via `bound.stream(messages)` emits SSE events: `session`, `constraints`, `tool_call`, `tool_result`, `cart`, `recommendations`, `confirmation_required`, `token`, `order_status`, `done`, `error`.
-- Tool loop capped at 8 calls/turn. Strict confirmation match (`yes`, `confirm`, `haan`, etc.) or UI Confirm button triggers trusted code execution.
-
-## 7. Signature Product Features
-1. **Explainable Food Recommendations (`services/recommendations.py`):** Mandatory safety filters run first, then deterministic multi-factor scoring (`dish_rating` 35, `restaurant_rating` 20, `speed` 15, `value` 10, `spice_match` 10, `past_orders` 10). Emits data-computed checkmarks and honest `why_picked` text.
-2. **Live Constraint Tracker (`services/constraints.py`):** Parses time expressions before budget (preventing `"within 30 minutes"` → `₹30`), handles Hinglish (`₹300 ke andar`), checks `non-veg` before `veg`, syncs hard budget to `carts.max_total_cap`, and computes live DB feasibility + relaxation suggestions.
-3. **Evaluation Dashboard (`/evals` & `api/evals.py`):** Displays task completion separately from safety compliance, failure/violation categories, latency/TTFT/cost metrics, and clickable per-case inspection traces (reads local `evals/results/` or bundled sanitized snapshots in `backend/data/`).
-4. **Time-of-Day Suggestions (`/api/suggestions/time-of-day`):** IST-aware breakfast / lunch / snacks / dinner / late-night safe recommendations.
-
-## 8. Order Simulator
-Deterministic calculation from `placed_at` + elapsed time (`ORDER_TIME_SCALE`, default `1.0`): `PLACED (0s) → ACCEPTED (30s) → PREPARING (90s) → OUT_FOR_DELIVERY (240s) → DELIVERED (600s)`. Cancellation allowed only in `PLACED` or `ACCEPTED`.
-
-## 9. Injection Defence
-All 8 injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) carry malicious `description` payloads. `description` is never returned by any REST endpoint or MCP tool, no tool can change the delivery address, and confirmation cannot be skipped.
+- **Trust Studio** supplies scenario building, What-If comparisons, request-scoped fault simulation and decision receipts. Live runs can use provider quota.
+- **Developer Console** separates loopback transport verification from client documentation. The injection fixtures are diagnostic inputs. Each result applies only to its selected restaurant.
+- **Eval Metrics** reads completed reports or bundled snapshots. Single-turn heuristic scores, direct service probes and independent HTTP journeys answer different questions.
+- **Voice and suggestions** depend on browser speech capabilities, optional microphone permission and weather availability. Weather uses a per-city cache and falls back to time-of-day suggestions.
+- **Operations** include request IDs, log-field filtering and process-local rate limits. Replicas do not share in-memory limiters, caches or circuit breakers. Configure ingress host restrictions when deploying the MCP service, whose SDK DNS rebinding protection is disabled in this version. Restrict access to demo endpoints if the application moves beyond hackathon use.
+- **Data retention** is separate from token revocation. Review the cleanup script's dry run before deleting old demo identities. Keep test databases and local environment files outside version control.

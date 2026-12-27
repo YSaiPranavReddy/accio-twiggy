@@ -104,7 +104,10 @@ def test_constraint_tracker_updates_locks_and_detects_conflict(app_and_client, m
     assert r.json()["diet_locked"] is True
 
 
-def test_evals_dashboard_api(app_and_client):
+def test_evals_dashboard_api(app_and_client, monkeypatch, tmp_path):
+    # Verify the packaged snapshots independently of optional local eval runs.
+    from app.api import evals
+    monkeypatch.setattr(evals, "REPO_ROOT", tmp_path)
     _app, client = app_and_client
 
     s = client.get("/api/evals/summary")

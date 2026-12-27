@@ -136,7 +136,7 @@ export const AuthView: React.FC<Props> = ({ onAuthenticated, sessionNotice }) =>
               { v: "120", l: "Kitchens" },
               { v: "3,000", l: "Dishes" },
               { v: "8", l: "MCP Tools" },
-              { v: "75/75", l: "Tests Pass" },
+              { v: "6", l: "Cities" },
             ].map((m) => (
               <div key={m.l}>
                 <p className="font-serif text-xl sm:text-2xl font-semibold text-gold-200 tabular-nums leading-none">

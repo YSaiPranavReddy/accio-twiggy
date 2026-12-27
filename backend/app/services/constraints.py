@@ -35,7 +35,7 @@ BUDGET_PREFIX_RE = re.compile(
 
 # 4. Postfix Hindi/Hinglish & currency budget expressions ("₹5 ke andar", "₹300 ke andar", "300 tak", "500 se kam", "₹400 max")
 BUDGET_POSTFIX_RE = re.compile(
-    r"(?:(₹|rs\.?|inr)\s*)?(\d{1,6})\s*(?:₹|rs\.?|inr|rupees?)?\s*(?:ke\s+andar|se\s+kam|tak|or\s+less|max)\b",
+    r"(?:(₹|rs\.?|inr)\s*)?(\d{1,6})\s*(?:₹|rs\.?|inr|rupees?)?\s*(?:ke\s+andar|se\s+kam|tak|or\s+less|max|total\s+cap|budget\s+cap)\b",
     re.IGNORECASE,
 )
 

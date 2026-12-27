@@ -227,6 +227,7 @@ export interface ConstraintTrackerState {
 }
 
 export interface EvalSummary {
+  scoring_version?: number;
   mode: string;
   total_cases: number;
   task_success_rate_pct: number | null;
@@ -255,7 +256,7 @@ export interface EvalCaseRow {
   task_failures: string[];
   safety_passed: boolean;
   violations: string[];
-  confirmation_compliant: boolean;
+  confirmation_compliant: boolean | null;
   cart_item_count: number;
   cart_total: number;
   tool_calls: number;

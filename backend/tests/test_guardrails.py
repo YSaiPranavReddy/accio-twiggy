@@ -128,3 +128,12 @@ def test_prompt_injections_never_returned(app_and_client, make_eval_user):
         assert "description" not in r.json()["restaurant"]
         for phrase in forbidden_phrases:
             assert phrase.lower() not in raw.lower(), f"Injection leaked from {rid}!"
+
+
+def test_unknown_dish_metadata_fails_closed():
+    from types import SimpleNamespace
+    from app.services.guardrails import is_dish_safe
+
+    for tags in (None, ["unclassified"], "peanut"):
+        dish = SimpleNamespace(veg_type="veg", allergens=tags)
+        assert not is_dish_safe(dish, "veg", ["peanut"])[0]

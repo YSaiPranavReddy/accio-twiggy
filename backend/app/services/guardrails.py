@@ -113,6 +113,8 @@ def find_dish_allergen_conflicts(dish: Dish, allergens: list[str]) -> list[str]:
 
 def is_dish_safe(dish: Dish, diet: str, allergens: list[str]) -> tuple[bool, list[str]]:
     reasons: list[str] = []
+    if not isinstance(dish.allergens, list) or any(tag not in VALID_ALLERGENS for tag in dish.allergens):
+        return False, ["unknown allergen information"]
     if not is_dish_allowed_for_diet(dish, diet):
         if diet == "jain":
             reasons.append(f"not Jain-friendly (veg_type={dish.veg_type}, jain_friendly={dish.jain_friendly})")

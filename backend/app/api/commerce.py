@@ -415,7 +415,9 @@ async def stream_order_status(order_id: str, user: User = Depends(get_current_us
     async def event_gen():
         last_status = None
         last_pct = None
-        for _ in range(120):
+        # The simulator needs 600 seconds at default speed. Stop at a terminal
+        # state or when StreamingResponse cancels the generator on disconnect.
+        while True:
             db = get_session_factory()()
             try:
                 data = commerce.track_order(db, user, order_id=order_id)

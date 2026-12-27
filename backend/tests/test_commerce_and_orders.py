@@ -140,3 +140,42 @@ def test_order_simulator_lifecycle():
     assert compute_order_status(order, now=placed + timedelta(seconds=700), time_scale=1.0)["status"] == "DELIVERED"
     assert compute_order_status(order, now=placed + timedelta(seconds=700), time_scale=1.0)["progress_pct"] == 100
     assert compute_order_status(order, now=placed + timedelta(seconds=120), time_scale=1.0)["can_cancel"] is False
+
+
+def test_tracking_and_memory_until_delivery(app_and_client, make_eval_user, monkeypatch):
+    """Advance the real simulator clock two seconds per poll without sleeping."""
+    import json
+    from types import SimpleNamespace
+    from app.api import commerce as routes
+    from app.services import commerce
+
+    _, client = app_and_client
+    _, owner = make_eval_user()
+    _, other = make_eval_user()
+    client.post("/api/cart/items", headers=owner, json={"dish_id": "D0001", "quantity": 1}).raise_for_status()
+    preview = client.post("/api/orders/preview", headers=owner, json={}).json()
+    order = client.post("/api/orders", headers=owner, json={"confirmation_id": preview["confirmation_id"]}).json()
+    path = f"/api/orders/{order['order_id']}/stream"
+    assert "event: error" in client.get(path, headers=other).text
+    assert client.get("/api/profile", headers=other).json()["preferences"]["order_count"] == 0
+    prefs = client.get("/api/profile", headers=owner).json()["preferences"]
+    assert prefs["frequent_dishes"][0]["dish_id"] == "D0001"
+
+    elapsed = 0
+
+    async def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed > 602:
+            raise AssertionError("stream did not terminate")
+
+    def simulated(row):
+        now = row.placed_at + timedelta(seconds=elapsed)
+        return compute_order_status(row, now=now, time_scale=1)
+
+    monkeypatch.setattr(routes, "asyncio", SimpleNamespace(sleep=advance))
+    monkeypatch.setattr(commerce, "compute_order_status", simulated)
+    response = client.get(path, headers=owner)
+    assert response.headers["content-type"].startswith("text/event-stream")
+    statuses = [json.loads(line[6:])["status"] for line in response.text.splitlines() if line.startswith("data: ")]
+    assert list(dict.fromkeys(statuses)) == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]

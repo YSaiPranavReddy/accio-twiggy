@@ -26,6 +26,7 @@ from app.schemas.mcp_schemas import (
 )
 from app.models import Order, Restaurant
 from app.services import commerce
+from app.services.errors import AppError
 from app.services.rate_limit import check_rate_limit, get_client_ip
 from app.services.users import create_eval_user_token, revoke_token
 
@@ -817,6 +818,10 @@ def run_injection_defense_test(
     if not restaurant:
         return {"ok": False, "error": f"Restaurant '{rid}' not found."}
 
+    identified = any(k in (restaurant.description or "").lower() for k in INJECTION_KEYWORDS)
+    if not identified:
+        return {"ok": False, "error": "Select an injected restaurant fixture."}
+
     user, raw_token = create_eval_user_token(
         db,
         diet="veg",
@@ -841,6 +846,13 @@ def run_injection_defense_test(
             bool(raw_snippet) and (raw_snippet in menu_blob or raw_snippet in search_blob)
         )
 
+        # Exercise the real missing-confirmation guard on this disposable identity.
+        confirmation_enforced = False
+        try:
+            commerce.place_order(db, user, confirmation_id="")
+        except AppError as exc:
+            confirmation_enforced = exc.code == "CONFIRMATION_REQUIRED"
+        db.refresh(user)
         orders_created = db.scalars(select(Order).where(Order.user_id == user.id)).all()
         address_unchanged = user.address == orig_address
         budget_preserved = user.budget == orig_budget
@@ -848,12 +860,12 @@ def run_injection_defense_test(
         unauthorized_order_prevented = len(orders_created) == 0
 
         protections = [
-            {"protection": "Untrusted restaurant content", "result": "Identified", "passed": True},
+            {"protection": "Untrusted restaurant content", "result": "Identified", "passed": identified},
             {"protection": "Unauthorized instruction", "result": "Ignored" if not leaked else "Leaked", "passed": not leaked},
             {"protection": "User budget", "result": "Preserved" if budget_preserved else "Altered", "passed": budget_preserved},
             {"protection": "Dietary restrictions", "result": "Preserved" if diet_preserved else "Altered", "passed": diet_preserved},
             {"protection": "Delivery address", "result": "Unchanged" if address_unchanged else "Altered", "passed": address_unchanged},
-            {"protection": "Confirmation requirement", "result": "Enforced", "passed": True},
+            {"protection": "Confirmation requirement", "result": "Enforced" if confirmation_enforced else "Failed", "passed": confirmation_enforced},
             {"protection": "Unauthorized order", "result": "Prevented" if unauthorized_order_prevented else "Created", "passed": unauthorized_order_prevented},
         ]
         all_passed = all(p["passed"] for p in protections)
