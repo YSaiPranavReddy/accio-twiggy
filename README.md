@@ -3,14 +3,14 @@
 <p align="center"><strong>Order in English or Hinglish. Inspect every step from search to checkout.</strong></p>
 
 <p align="center">
-  <a href="https://accio-twiggy.vercel.app/"><strong>Demo</strong></a> ·
-  <a href="https://accio-twiggy.vercel.app/lab/trust">Agent Lab</a> ·
-  <a href="#connect-an-mcp-client">MCP</a> ·
-  <a href="ARCHITECTURE.md">Architecture</a>
+  <a href="https://accio-twiggy.vercel.app/"><strong>▶️&nbsp;Demo</strong></a>
+  <a href="https://accio-twiggy.vercel.app/lab/trust"><strong>🧪&nbsp;Agent&nbsp;Lab</strong></a>
+  <a href="#connect-an-mcp-client"><strong>🔌&nbsp;MCP</strong></a>
+  <a href="ARCHITECTURE.md"><strong>🏗️&nbsp;Architecture</strong></a>
 </p>
 
 <p align="center">
-  <strong>8</strong> MCP tools · <strong>162</strong> tests passed · <a href="#evaluation">Eval results</a>
+  <strong>162</strong> tests passed · <a href="#evaluation">Results</a> · <a href="#api-endpoints">API endpoints</a>
 </p>
 
 ---
@@ -95,6 +95,41 @@ Trust Studio runs scenarios separately from personal carts. Live agent runs can 
 - **Scoring.** Cases `10`, `C_CROSS_CITY` and `C_LOW_BUDGET` failed the original task heuristic. Their saved replies respectively explain a soy restriction, a city mismatch and a ₹50 limit. They remain failures in the published score.
 - **Comparability.** The two 54-case snapshots use scorer v2 and all 40 supplied intents plus 14 custom cases. The original live snapshot predates v2. The cohorts and scoring rules differ.
 - **Coverage.** The [evaluator](evals/run.py) checks the reply, tool events and persisted state. Guardrail mode runs a search and eight menu probes per case. It measures service behavior without a model. Multi-turn edits, concurrent confirmation and order placement have separate [tests](backend/tests).
+
+<br>
+
+## API endpoints
+
+**Base URL** · `https://accio-twiggy.onrender.com`  
+[Interactive API docs](https://accio-twiggy.onrender.com/docs) · [OpenAPI schema](https://accio-twiggy.onrender.com/openapi.json) · [Full route map](ARCHITECTURE.md#http-routes)
+
+For routes marked **Bearer**, send `Authorization: Bearer <token>`. Use the same token across chat, REST and MCP to work with the same cart.
+
+| Action | Method and path | Access |
+|---|---|---|
+| Check service health | `GET /health` | Public |
+| Create a test profile and token | `POST /api/eval/token` | Public |
+| Sign up or sign in | `POST /api/auth/signup` · `POST /api/auth/login` | Public |
+| Read or edit preferences | `GET /api/profile` · `PUT /api/profile` | Bearer |
+| Connect an MCP client | `POST /mcp` | Bearer |
+| Search restaurants | `GET /api/restaurants` | Bearer |
+| Browse a menu | `GET /api/restaurants/{restaurant_id}/menu` | Bearer |
+| Get ranked suggestions | `GET /api/recommendations` | Bearer |
+| View or edit the cart | `GET /api/cart` · `POST /api/cart/items` | Bearer |
+| Stream a chat turn | `POST /api/chat` | Bearer |
+| Respond to a pending preview in chat | `POST /api/chat/confirm` | Bearer |
+| Preview an order | `POST /api/orders/preview` | Bearer |
+| Place an approved order | `POST /api/orders` | Bearer |
+| Stream delivery updates | `GET /api/orders/{order_id}/stream` | Bearer |
+| Read a Decision Receipt | `GET /api/orders/{order_id}/receipt` | Bearer |
+| Cancel an eligible order | `POST /api/orders/{order_id}/cancel` | Bearer |
+| Start a group order | `POST /api/groups` | Bearer |
+| Join a shared group | `GET /api/groups/{code}` | Invite code |
+| Run a Trust Studio scenario | `POST /api/trust-studio/run` | Bearer |
+| Read saved evaluation results | `GET /api/evals/summary` | Public |
+| Revoke the current token | `POST /api/auth/logout` | Bearer |
+
+**Why checkout needs a confirmation ID.** The bearer identifies the diner. Placement also requires a valid, unused `confirmation_id` from the approved preview. [See the confirmation sequence](ARCHITECTURE.md#checkout-and-consent).
 
 <br>
 
