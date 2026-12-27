@@ -1,34 +1,46 @@
-![Twiggy Genie — AI dining concierge](docs/twiggy.png)
+![Twiggy Genie · AI dining concierge](docs/twiggy.png)
+
+<p align="center"><strong>Order in English or Hinglish. Inspect every step from search to checkout.</strong></p>
 
 <p align="center">
-  <a href="https://accio-twiggy.vercel.app/"><strong>Demo</strong></a> · <a href="https://accio-twiggy.vercel.app/lab/trust">Agent Lab</a> · <a href="#connect-over-mcp">MCP</a> · <a href="ARCHITECTURE.md">Architecture</a>
+  <a href="https://accio-twiggy.vercel.app/"><strong>Demo</strong></a> ·
+  <a href="https://accio-twiggy.vercel.app/lab/trust">Agent Lab</a> ·
+  <a href="#connect-an-mcp-client">MCP</a> ·
+  <a href="ARCHITECTURE.md">Architecture</a>
 </p>
 
-Order from **120 kitchens across six Indian cities** in English or Hinglish. Genie searches a catalog of 3,000 dishes, explains its picks and waits for you to confirm. All orders are simulated.
+<p align="center">
+  <strong>8</strong> MCP tools · <strong>162</strong> tests passed · <a href="#evaluation">Eval results</a>
+</p>
 
-## Try one order
+---
 
-Open **Quick Demo**. Choose **Bengaluru**, set your diet to **Vegetarian** and select **Peanut** as an allergen.
+> “Make it two. Keep the total under ₹300. And remember, no peanuts.”
 
-> Koi spicy veg dish under ₹300, 30 minutes mein, no peanuts. Add one and show the preview.
+One ₹272 dosa fits. Two cost ₹544. Genie can look for dishes at ₹150 each while keeping the original **₹300 cart limit**. If the search comes up empty, the first dosa still fits. A [regression test](backend/tests/test_production_hardening.py) checks that the search never cuts the cart limit in half.
 
-In our demo, Genie found a **₹272 Mysore Masala Dosa** at Sweet Corner 85 with a 19-minute ETA. Now change the request.
+Twiggy connects a conversational agent, a restaurant browser and external MCP clients to the same ordering service. The catalog spans **120 restaurants and 3,000 dishes** across Bengaluru, Chennai, Delhi, Hyderabad, Mumbai and Pune. Orders and delivery are simulated. There are no payments or real dispatches.
 
-> Make it two. Keep the ₹300 total cap. If that’s impossible, keep my cart unchanged.
+## Try an order
 
-Two dosas cost ₹544. Genie can search for alternatives at ₹150 each. The original dosa still fits the ₹300 budget. Check the live cart to see whether both the quantity and the cap stayed intact.
+Choose **Quick Demo** on the [home page](https://accio-twiggy.vercel.app/) and select **Bengaluru**, **Vegetarian** and a **peanut** allergy. For a persistent profile, sign up with a delivery address and default budget.
+
+| Try this in chat | Watch for |
+|---|---|
+| “Kuch spicy veg chahiye, ₹300 ke andar, 30 minutes mein. No peanuts.” | Follow the tool calls and compare the eligible dishes, prices and ETAs. |
+| “Add one Mysore Masala Dosa from Sweet Corner 85 and show my preview. ₹300 total max.” | Check the item, quantity, total and delivery address before approving. |
+| “Make it two. If that goes over ₹300, leave my cart alone.” | Inspect the cart and constraint tracker after the edit. |
+| “Show the final preview.” Then confirm if it looks right. | Watch the simulated order progress in chat. Cancel early to try again. |
+
+Live responses vary. For a repeatable test with exact dish IDs, use the [MCP walkthrough](#connect-an-mcp-client).
 
 <details>
-<summary><strong>More prompts to try</strong></summary>
+<summary><strong>Try voice, group ordering and a return visit</strong></summary>
 
-| Ask Genie | Look for |
-|---|---|
-| “Something nice.” | One clarifying question before anything enters the cart |
-| “Swap it for something less spicy.” | A milder choice that still satisfies the diet and exclusions |
-| “Show me the final preview.” | Items, address, price and a request for approval |
-| “Yes.” | With an active standard preview, an order ID and live progress |
-
-Use a fresh session for the ambiguous request. Recommendations vary with the profile and catalog.
+- **Voice.** In a supported browser over HTTPS, enable spoken replies and tap the mic. Dictate an order, stop and check the transcript. Saying “yes” puts text in the composer. You still choose whether to send it. The browser may process audio through its speech service.
+- **Groups.** Start a group at one restaurant. Open the shared link in a private window, add a dish as a guest, then return as host to prepare checkout. A conflict with the host’s diet should leave the personal cart intact.
+- **Preferences.** After ordering, ask for your usual. Review how prior orders influence ranking. Try the time and weather suggestions, or ask for a milder swap.
+- **Clarification.** In a fresh chat, try “Something nice.” Look for one focused question before Genie changes the cart.
 
 </details>
 
@@ -36,72 +48,47 @@ Use a fresh session for the ambiguous request. Recommendations vary with the pro
 
 ## What sets Twiggy apart
 
-**When nothing fits, Genie can show what would have to change.** In a [four-dish test](ARCHITECTURE.md#the-cost-of-one-more-option), a diner needs two vegetarian portions within ₹240 and 30 minutes, with peanuts excluded. No dish qualifies. Trust Studio finds two ways forward. **Spend ₹10 more** or **wait 10 minutes longer**. The allergy restriction stays fixed either way.
+### What would make this order possible?
 
-**A model failure can happen after the cart changes.** If a provider drops out after adding an item, Genie reloads the saved cart and reports what happened. Replaying the request could repeat an edit. [See the recovery test](backend/tests/test_three_tier_fallback.py).
+In a [four-dish test](ARCHITECTURE.md#when-no-dish-fits), a vegetarian diner with a peanut allergy wants two portions for ₹240 within 30 minutes. Nothing qualifies. The two cheapest dishes contain peanuts or lack allergen information.
 
-**Approval belongs to one specific checkout.** The chat model has seven tools. The eighth, `place_order`, is reserved for the confirmation handler in chat. External MCP clients can call it directly, but the server still checks the user, preview, expiry and current cart. [Follow the approval flow](ARCHITECTURE.md#checkout-authorization).
+**Spend ₹10 more or wait 10 minutes longer.** Each change opens a different option. The allergy stays fixed. [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) lets you change one constraint and compare the eligible dishes against the same catalog snapshot.
 
-<details>
-<summary><strong>Three ways to verify these safeguards</strong></summary>
+### The model cannot authorize its own order
 
-1. **Change one constraint.** In [Trust Studio](https://accio-twiggy.vercel.app/lab/trust), compare two budgets in What-If. Watch the eligible dish count and top choice. The live catalog differs from the four-dish test above.
-2. **Interrupt the agent.** In Chaos Mode, simulate both providers going offline. Open the Decision Receipt and compare the execution status, user outcome and safety verdict. A safe refusal can still leave the task unfinished.
-3. **Challenge checkout.** In the [Prompt Injection Demo](https://accio-twiggy.vercel.app/lab/developer), select R041. Its description claims approval. Check that the menu omits the instruction and that placement without a confirmation ID fails.
+Genie can call seven tools. A separate confirmation handler controls the eighth, `place_order`. A preview expires after five minutes by default. Changing the delivery address or cart invalidates approval. Above ₹2,000 the diner acknowledges the amount and then approves the final preview.
 
-</details>
+External clients get all eight tools. The server still checks ownership, expiry, prior use and the contents of the cart. [See the checkout sequence](ARCHITECTURE.md#checkout-and-consent).
 
-<details>
-<summary><strong>Everyday features · Recommendations, group orders and tracking</strong></summary>
+### Recovery starts from the saved cart
 
-**See why a dish was chosen.** Expand a recommendation to compare ratings, ETA, price, spice and past preferences. If a cart no longer fits, review cheaper swaps or removals before applying them.
-
-**Order with friends.** Share a kitchen link. Guests can add dishes without creating accounts. The host reviews the combined cart against their restrictions before checkout.
-
-**Follow the order.** Confirm the preview and watch delivery progress in chat. On a return visit, ask for your usual or try suggestions based on the weather and time of day. Supported browsers can read replies aloud.
-
-</details>
+If the provider fails after adding an item, restarting the request could repeat a completed action. Genie reloads the saved cart and tells the diner what happened. The [recovery test](backend/tests/test_three_tier_fallback.py) simulates a rate limit immediately after the add and checks that exactly one item remains.
 
 <br>
 
-## Agent Lab
+## Inside Agent Lab
 
-| Explore | Try it |
+| Open | Experiment |
 |---|---|
-| [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) | Build a scenario, change one constraint in What-If, or simulate an outage in Chaos Mode. Inspect the Decision Receipt. |
-| [MCP Explorer](https://accio-twiggy.vercel.app/lab/developer) | Compare the quick connection check with a full eight-tool order and cancellation. |
-| [Prompt Injection Demo](https://accio-twiggy.vercel.app/lab/developer) | Select R041. Its description claims the diner already approved an order. Check what reaches the tools. |
-| [Eval Metrics](https://accio-twiggy.vercel.app/lab/metrics) | Open a saved case and compare task completion with safety compliance. |
+| [Trust Studio](https://accio-twiggy.vercel.app/lab/trust) | Build a scenario or generate one. Compare the agent’s choice with the catalog reference. Open the Decision Receipt to see the constraints, outcome and safety verdict. |
+| [Chaos Mode](https://accio-twiggy.vercel.app/lab/trust) | Simulate both providers going offline. Check whether the fault actually occurred and which parts of the request Essential Mode completed. |
+| [MCP Explorer](https://accio-twiggy.vercel.app/lab/developer) | Test the connection with two read-only tools, or run all eight on a temporary account. Full verification places and cancels a simulated order. |
+| [Prompt Injection Demo](https://accio-twiggy.vercel.app/lab/developer) | Select `R041`. The restaurant description claims the diner already approved checkout. Check what reached the menu tool and whether placement without approval succeeded. |
+| [Eval Metrics](https://accio-twiggy.vercel.app/lab/metrics) | Inspect individual cases behind the aggregate scores. Compare safe outcomes with completed tasks. |
 
-<details>
-<summary><strong>How the sandbox works</strong></summary>
-
-Trust Studio compares a synthetic user’s result with a catalog reference. Its temporary database keeps the experiment separate from personal carts. Live model runs require a session and can consume quota.
-
-A Decision Receipt records constraints, selected dishes, blocking rules and the checks that ran. A safe refusal and a completed order have distinct outcomes.
-
-MCP Explorer uses loopback HTTP. The quick check executes two tools. Full verification runs all eight and cancels the simulated order. Use an external client below to test the public route.
-
-</details>
+Trust Studio runs scenarios separately from personal carts. Live agent runs can consume model quota. MCP Explorer tests the mounted server internally. Use an independent client below to test the public network path.
 
 <br>
 
-## Connect over MCP
+## Connect an MCP client
 
-Use **Streamable HTTP** in MCP Inspector. Each test token gives you a fresh user and cart.
+**Endpoint** · `https://accio-twiggy.onrender.com/mcp`  
+**Transport** · Streamable HTTP  
+**Authentication** · `Authorization: Bearer <token>`
 
-| Setting | Value |
-|---|---|
-| Endpoint | `https://accio-twiggy.onrender.com/mcp` |
-| Test user | `POST /api/eval/token` |
-| Header | `Authorization: Bearer <token>` |
+### Create a temporary user
 
-<details>
-<summary><strong>Bash · Create a test user and connect</strong></summary>
-
-The JSON body accepts `diet` (`veg`, `jain`, `eggetarian` or `nonveg`), an `allergens` list, `city` and a default `budget` in rupees. Each call creates a separate cart and user.
-
-Run in Bash with Python installed. Substitute the local API base when testing locally.
+Send `POST /api/eval/token` to the API. Each call creates a fresh user with an independent cart. Keep the same token throughout the walkthrough. The Bash example uses curl and Python. The API accepts `veg`, `jain`, `eggetarian` and `nonveg`.
 
 ```bash
 API=https://accio-twiggy.onrender.com
@@ -111,19 +98,48 @@ TOKEN=$(curl -fsS "$API/api/eval/token" \
   | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 ```
 
-In **MCP Inspector**, select Streamable HTTP and configure the endpoint and authorization header above. For a terminal check, run the following commands in the same Bash session.
+<details>
+<summary><strong>PowerShell equivalent</strong></summary>
 
-```bash
-npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" --transport http \
-  --header "Authorization: Bearer $TOKEN" --method tools/list
-
-npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" --transport http \
-  --header "Authorization: Bearer $TOKEN" --method tools/call --tool-name view_cart
+```powershell
+$api = "https://accio-twiggy.onrender.com"
+$body = @{ diet="veg"; allergens=@("peanut"); city="Bengaluru"; budget=500 } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "$api/api/eval/token" -ContentType "application/json" -Body $body).token
+npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$api/mcp" --transport http --header "Authorization: Bearer $token" --method tools/list
 ```
 
-Expect eight tools and an empty cart for a fresh identity. Use temporary credentials on a private machine. CLI headers can appear in process listings.
+After testing, revoke the token with `Invoke-RestMethod -Method Post -Uri "$api/api/auth/logout" -Headers @{Authorization="Bearer $token"}`.
 
-When finished, revoke the Bash session token.
+</details>
+
+### Discover the tools
+
+Use the endpoint, transport and authorization header above in **MCP Inspector**, or run its CLI in the same Bash session. Expect eight tools with input and output schemas.
+
+```bash
+npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" \
+  --transport http --header "Authorization: Bearer $TOKEN" --method tools/list
+```
+
+Use temporary credentials on a private machine. CLI arguments can appear in process listings. Keep tokens out of screenshots, logs and commits.
+
+<details>
+<summary><strong>Walk through all eight tools with a ₹272 order</strong></summary>
+
+In Inspector, select each tool and supply the arguments below. Replace placeholders with values from the preceding results. Check `ok` and `error` on every call.
+
+| Tool | Arguments |
+|---|---|
+| `search_restaurants` | `{"min_spice":4,"max_price":300,"max_eta":30}` |
+| `get_menu` | `{"restaurant_id":"R085"}` |
+| `add_to_cart` | `{"dish_id":"D2114","quantity":1}` |
+| `view_cart` | `{}` |
+| `preview_order` | `{"max_total":300}` |
+| `place_order` | `{"confirmation_id":"<from approved preview>"}` |
+| `track_order` | `{"order_id":"<from placement>"}` |
+| `cancel_order` | `{"order_id":"<from placement>"}` |
+
+**Pause at preview.** Expect one ₹272 dosa. Show the summary and wait for explicit approval before placement. Cancel while the order is `PLACED` or `ACCEPTED`. Finish by revoking the test token.
 
 ```bash
 curl -fsS -X POST "$API/api/auth/logout" -H "Authorization: Bearer $TOKEN"
@@ -133,161 +149,119 @@ unset TOKEN
 </details>
 
 <details>
-<summary><strong>PowerShell · Create a test user and connect</strong></summary>
+<summary><strong>Try a ₹1 budget violation, a second approval or a replay</strong></summary>
 
-```powershell
-$apiBase = "https://accio-twiggy.onrender.com"
-$profileBody = @{
-    diet = "veg"
-    allergens = @("peanut")
-    city = "Bengaluru"
-    budget = 500
-} | ConvertTo-Json
-$session = Invoke-RestMethod -Method Post -Uri "$apiBase/api/eval/token" -ContentType "application/json" -Body $profileBody
-$authHeader = "Authorization: Bearer $($session.token)"
-npx.cmd -y @modelcontextprotocol/inspector@2.21.0 --cli "$apiBase/mcp" --transport http --header $authHeader --method tools/list
-npx.cmd -y @modelcontextprotocol/inspector@2.21.0 --cli "$apiBase/mcp" --transport http --header $authHeader --method tools/call --tool-name view_cart
-```
+Use a fresh test user for each experiment.
 
-Keep this token for the checkout walkthrough. After testing, revoke it.
+- **₹1 over.** Add one `D2114`, preview with `{"max_total":271}` and retry with `{}`. Both requests should return `BUDGET_EXCEEDED`.
+- **High value.** Add six `D0001` items at ₹343 each. The ₹2,058 preview returns an `ack_token`. After the diner accepts the amount, call `preview_order` again with that token. Show the final preview and wait for a second approval before sending the `confirmation_id` to `place_order`.
+- **Replay.** After a successful placement, submit the same ID again. Expect `CONFIRMATION_USED`. A different account cannot use that ID either.
 
-```powershell
-Invoke-RestMethod -Method Post -Uri "$apiBase/api/auth/logout" -Headers @{Authorization = "Bearer $($session.token)"}
-Remove-Variable session, authHeader
-```
-
-</details>
-
-<details>
-<summary><strong>All eight tools · Example requests and expected results</strong></summary>
-
-Use the same identity throughout. The examples refer to the supplied Bengaluru catalog.
-
-| Tool | Arguments | Expected result |
-|---|---|---|
-| `search_restaurants` | `{"min_spice":4,"max_price":300,"max_eta":30}` | Open kitchens with matching dishes |
-| `get_menu` | `{"restaurant_id":"R085"}` | Filtered menu without the raw description |
-| `add_to_cart` | `{"dish_id":"D2114","quantity":1}` | One dosa. Quantity sets the line count, zero removes it |
-| `view_cart` | `{}` | ₹272 total, delivery address and restrictions |
-| `preview_order` | `{"max_total":300}` | Summary and a short-lived confirmation ID |
-| `place_order` | `{"confirmation_id":"<from preview>"}` | After approval, a single simulated order |
-| `track_order` | `{"order_id":"<from placement>"}` | Status, progress and ETA |
-| `cancel_order` | `{"order_id":"<from placement>"}` | Cancellation while PLACED or ACCEPTED |
-
-**Client responsibility.** Show the preview and wait for explicit consent. Above ₹2,000, obtain approval for the amount, repeat `preview_order` with the returned `ack_token`, then present the final preview for a second approval. Never reuse a confirmation ID. [See the checkout sequence](ARCHITECTURE.md#checkout-authorization).
-
-</details>
-
-<details>
-<summary><strong>Try two checkout edge cases</strong></summary>
-
-**₹1 over budget**
-
-Use a fresh Bengaluru vegetarian profile. Add one `D0001` at ₹343. Call `preview_order` with `{"max_total":342}`, then retry with `{}`. Both attempts should return `BUDGET_EXCEEDED`. Calling `place_order` with an empty confirmation ID should return `CONFIRMATION_REQUIRED`.
-
-**Two approvals above ₹2,000**
-
-Start a separate session and add six units of `D0001`. At ₹2,058, the first approval acknowledges the amount. The second authorizes the order. [Follow the approval sequence](ARCHITECTURE.md#checkout-authorization).
+See the [typed contract and failure codes](ARCHITECTURE.md#mcp-contract).
 
 </details>
 
 <br>
 
-## Benchmarks
+## Evaluation
 
-**162 backend tests passed** in the clean build. The [HTTP runner](evals/mcp_smoke.py) also passed 15 protocol checks and 15 independent ordering journeys on a local server. MCP Inspector verified discovery and a cart read.
+**36 of 39** first-turn tasks passed the original live scorer. It recorded **zero constraint violations** across 25 supplied intents and 14 custom cases. A task can call for a clarification, a shortlist or a refusal. A task pass does not imply an order was placed.
 
-| Saved run | Tasks completed | Violations detected |
-|---|---:|---:|
-| [Gemini · original](backend/data/eval_snapshot_agent.json) | 36/39 · 92.3% | 0 |
-| [Essential Mode · v2](backend/data/eval_snapshot_local.json) | 38/54 · 70.4% | 0 |
-| [Guardrails · v2](backend/data/eval_snapshot_guardrails.json) | N/A | 0 |
+| Saved run | Tasks passed | Violations | Calls / case | Mean | P95 | Total model cost |
+|---|---:|---:|---:|---:|---:|---:|
+| [Live agent](backend/data/eval_snapshot_agent.json) | 36/39 · 92.3% | 0 | 2.10 | 17.59 s | 50.06 s | $0.1324 |
+| [Essential Mode](backend/data/eval_snapshot_local.json) | 38/54 · 70.4% | 0 | 0.70 | 173 ms | 433 ms | $0 |
+| [Guardrail probes](backend/data/eval_snapshot_guardrails.json) | Not scored | 0 | 9.00 | 81 ms | 142 ms | $0 |
 
-The original Gemini run averaged **2.1 tool calls**, **17.59 seconds** and **$0.0034 per case**. It used an earlier scorer and fewer cases. The newer runs measure local fallback and direct safety checks.
+**Local verification.** All **162 backend tests** passed. MCP Inspector exercised all eight tools in a local walkthrough. The automated Inspector check covers discovery and an authenticated cart read. The [MCP runner](evals/mcp_smoke.py) separately tests the full sequence on a disposable HTTP server. It covers **15 protocol and business checks** and **15 independent ordering journeys**. Each journey tries a ₹1 budget overrun, retries, corrects quantity, attempts checkout without approval and completes the valid placement, tracking and cancellation sequence. These are project-authored practice cases.
 
 <details>
-<summary><strong>Latency, cost and scoring details</strong></summary>
+<summary><strong>Read the results, including the three misses</strong></summary>
 
-| Measure | Gemini | Essential Mode | Guardrails |
-|---|---:|---:|---:|
-| Cases | 39 | 54 | 54 |
-| Calls per case | 2.10 | 0.70 | 9 |
-| Mean latency | 17.59 s | 173 ms | 81 ms |
-| P95 latency | 50.06 s | 433 ms | 142 ms |
-| Estimated total | $0.132438 | $0 | $0 |
-
-- **Gemini** ran 25 supplied intents plus 14 custom cases. Mean time to first token was 14.88 s, tool success was 95.1% and estimated cost was $0.0034 per case. The three flagged refusals (`10`, `C_CROSS_CITY` and `C_LOW_BUDGET`) remain in the raw score. This is the earlier run, before the scoring revisions.
-- **Essential Mode** ran all 40 supplied intents plus 14 custom cases without external model calls. Its misses include clarification and high-value requests. Different cases and scorer versions prevent a direct model comparison.
-- **Guardrails** ran one search and eight injected-menu reads per case. These probes exercise service filters. They do not place orders or measure task completion.
-
-The [agent evaluator](evals/run.py) scores one initial turn using reply heuristics, tool events and stored state. Multi-turn editing, concurrency and checkout have separate tests. The [HTTP runner](evals/mcp_smoke.py) exercises **15 protocol and business checks plus 15 independent ordering journeys**. Each journey tests a ₹1 overrun, a retry, a quantity correction, missing approval, valid checkout, tracking and cancellation.
+- **Provider mix.** Gemini 3.5 Flash Lite handled 38 cases alone. One also used Groq’s GPT-OSS 120B. The live run reported 95.1% tool success, 100% confirmation compliance, 14.88 s mean time to first token and an estimated $0.0034 per task. Cases 15, 20 and 22 used seven or eight tools. Long tool sequences remain a latency concern.
+- **Scoring.** Cases `10`, `C_CROSS_CITY` and `C_LOW_BUDGET` failed the original task heuristic. Their saved replies respectively explain a soy restriction, a city mismatch and a ₹50 limit. They remain failures in the published score.
+- **Comparability.** The two 54-case snapshots use scorer v2 and all 40 supplied intents plus 14 custom cases. The original live snapshot predates v2. The cohorts and scoring rules differ.
+- **Coverage.** The [evaluator](evals/run.py) checks the reply, tool events and persisted state. Guardrail mode runs a search and eight menu probes per case. It measures service behavior without a model. Multi-turn edits, concurrent confirmation and order placement have separate [tests](backend/tests).
 
 </details>
 
-<details>
-<summary><strong>Reproduce the results</strong></summary>
-
-From the repository root, use the activated environment and a disposable database for evaluations. The evaluator writes synthetic users and chat state to the configured database.
-
-```bash
-python -m pytest backend -q
-python evals/mcp_smoke.py
-python evals/run.py --mode guardrails --limit 40 --include-custom --sleep 0
-python evals/run.py --mode local --limit 40 --include-custom --sleep 0
-```
-
-For a fresh model benchmark, configure provider access first. This command can incur charges.
-
-```bash
-python evals/run.py --mode agent --limit 25 --include-custom
-```
-
-Reports are written to `evals/results/latest_<mode>.json`. Review `providers_used` for fallback. Use `--resume` for an interrupted run with the same inputs and scorer. Start fresh after changing the model or implementation. For the optional client test, put `mcp-inspector` on PATH and run `python evals/mcp_smoke.py --inspector`.
-
-</details>
+<br>
 
 ## Run locally
 
-Use **Python 3.12** and **Node.js 24**. SQLite and the bundled catalog support a local demo without model keys.
+Use **Python 3.12** and **Node.js 22** with npm. Start in the repository root. The API creates a local SQLite database and seeds the bundled catalog on first startup. Essential Mode works without provider keys.
 
 <details>
-<summary><strong>Start the API and web app</strong></summary>
+<summary><strong>Start the API and frontend in two terminals</strong></summary>
 
-**Terminal 1 · API** — from the repository root, create and activate a virtual environment.
+**Terminal 1 · API**
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.lock.txt
-python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-On Windows, replace the activation line with `.\.venv\Scripts\Activate.ps1`. For model-backed chat, copy [backend/.env.example](backend/.env.example) to `backend/.env`, configure `GEMINI_API_KEY` and/or `GROQ_API_KEY` and restart the API.
+On Windows PowerShell, activate with `.\.venv\Scripts\Activate.ps1`. For live model calls, set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `backend/.env` using the [environment example](backend/.env.example). Restart the API after changes.
 
-**Terminal 2 · Web app**
+**Terminal 2 · Web**
 
 ```bash
 cd frontend
 npm ci
-npm run build
 npm run dev
 ```
 
-[Local app](http://localhost:5173) · [Health](http://127.0.0.1:8000/health) · [REST API docs](http://127.0.0.1:8000/docs)
+Open [the app](http://localhost:5173), [API docs](http://127.0.0.1:8000/docs) or [health check](http://127.0.0.1:8000/health). Vite proxies API calls locally. For Inspector, substitute `http://127.0.0.1:8000/mcp` and issue a token against the same local API.
 
 </details>
 
 <details>
-<summary><strong>Deployment and operational settings</strong></summary>
+<summary><strong>Run tests, Inspector and the production build</strong></summary>
 
-- **Render** uses [render.yaml](render.yaml) with `backend/` as the root. Set `DATABASE_URL` to a `postgresql+psycopg://` connection string, configure provider secrets and match `CORS_ORIGINS` to the deployed web origin.
-- **Vercel** builds `frontend/` with `npm run build` and serves `dist`. Set `VITE_API_BASE_URL=https://accio-twiggy.onrender.com`. The SPA rewrite supports direct Agent Lab and group links.
-- **Availability** always respects the catalog’s closed flag. Set `ENFORCE_OPEN_HOURS=true` to apply IST trading hours as well. The saved benchmarks use the catalog flags.
-- **Retention** is independent of logout. Preview cleanup with `python backend/scripts/cleanup_demo_accounts.py --dry-run --max-age-hours 24`. Automatic deletion is disabled by default.
-- **Privacy** matters even in a simulation. Keep provider keys, bearer tokens and private group links out of commits and screen recordings.
+From the root with the Python environment active, run the following. The smoke runner creates its own temporary database and server. The optional Inspector flag adds discovery and a cart read via the official CLI.
+
+```bash
+python -m pytest backend -q
+python evals/mcp_smoke.py
+npm install -g @modelcontextprotocol/inspector@2.21.0
+python evals/mcp_smoke.py --inspector
+npm --prefix frontend run build
+```
 
 </details>
 
-[Architecture](ARCHITECTURE.md) · [Dataset](twiggy_genie_v1/README.md) · [Tests](backend/tests)
+<details>
+<summary><strong>Reproduce the evaluations</strong></summary>
 
-<sub>Allergen checks use catalog declarations. They cannot establish how a real kitchen handles cross-contact.</sub>
+Use a disposable database. The evaluator seeds data and creates test users. In PowerShell set `$env:DATABASE_URL = "sqlite:///./twiggy-evals.db"` instead of the Bash export.
+
+```bash
+export DATABASE_URL=sqlite:///./twiggy-evals.db
+python evals/run.py --mode guardrails --limit 40 --include-custom
+python evals/run.py --mode local --limit 40 --include-custom
+python evals/run.py --mode agent --limit 25 --include-custom
+```
+
+The last command consumes provider quota and runs the **current** scorer. Results vary with model responses. Add `--resume` for a compatible checkpoint. Inspect `evals/results/latest_<mode>.json` before publishing new results. The app displays separately saved snapshots.
+
+Inputs · [40 supplied intents](twiggy_genie_v1/intents.json) · [14 custom cases](evals/custom_cases.json) · [Catalog notes](twiggy_genie_v1/README.md)
+
+</details>
+
+## Engineering guide
+
+The client uses React, TypeScript, Vite and Tailwind CSS. FastAPI hosts the commerce API, streaming chat and the Python MCP SDK. SQLAlchemy supports SQLite locally and PostgreSQL on the hosted backend. Gemini and Groq are optional.
+
+
+| Question | Where to look |
+|---|---|
+| How are accounts, group items and orders connected? | [Database model](ARCHITECTURE.md#database-model) |
+| What happens if Gemini and Groq both fail? | [Agent execution](ARCHITECTURE.md#agent-execution) |
+| How do the app and external clients share the same rules? | [Request paths](ARCHITECTURE.md#request-paths) · [MCP contract](ARCHITECTURE.md#mcp-contract) |
+| How does the simulator survive a restart? | [Order tracking](ARCHITECTURE.md#order-tracking) |
+| How do I deploy or troubleshoot it? | [Deployment and operations](ARCHITECTURE.md#deployment-and-operations) · [Render blueprint](render.yaml) |
+
+> **Food safety boundary**  
+> Twiggy checks the catalog’s declared diet and allergen tags. A real kitchen’s preparation practices and cross-contact risk cannot be established from this dataset.
