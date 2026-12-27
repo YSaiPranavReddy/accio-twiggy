@@ -3,6 +3,7 @@ import {
   ChevronsLeft,
   Compass,
   FlaskConical,
+  Menu,
   MessageSquareText,
   Package,
   ShoppingBag,
@@ -56,10 +57,12 @@ export function App() {
   const [showConstraints, setShowConstraints] = useState(false);
   const [cartOpen, setCartOpen] = useState(true);
   const [showMobileCart, setShowMobileCart] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   const navigateTab = useCallback((next: Tab) => {
     setTab(next);
+    setMobileMenuOpen(false);
     if (typeof window !== "undefined") {
       const target = next === "lab" ? "/lab/trust" : "/";
       if (window.location.pathname !== target) {
@@ -156,6 +159,7 @@ export function App() {
     setPrefs(null);
     setShowProfile(false);
     setShowConstraints(false);
+    setMobileMenuOpen(false);
     navigateTab("chat");
   };
 
@@ -234,74 +238,160 @@ export function App() {
   return (
     <div className="h-screen flex flex-col bg-[#f6f5f0] overflow-hidden">
       {/* Clean White / Ivory Top Navbar with subtle champagne-gold accent */}
-      <header className="h-16 bg-white/95 backdrop-blur-md border-b border-silver-200/90 px-4 md:px-6 flex items-center justify-between shrink-0 z-20 shadow-[0_1px_12px_-4px_rgba(7,22,16,0.06)]">
-        <div className="flex items-center gap-4">
-          <BrandLogo compact tone="light" subtitle={`${user.city} · ${user.diet}`} />
-        </div>
+      <header className="relative bg-white/95 backdrop-blur-md border-b border-silver-200/90 shrink-0 z-20 shadow-[0_1px_12px_-4px_rgba(7,22,16,0.06)]">
+        <div className="h-16 px-4 md:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-4 min-w-0">
+            <BrandLogo compact tone="light" subtitle={`${user.city} · ${user.diet}`} />
+          </div>
 
-        <nav className="flex items-center gap-1 bg-silver-100/90 border border-silver-200/80 p-1 rounded-full">
-          {[
-            { id: "chat", label: "Genie", icon: MessageSquareText },
-            { id: "browse", label: "Browse", icon: Compass },
-            { id: "groups", label: "Groups", icon: Users },
-            { id: "orders", label: "Orders", icon: Package },
-            { id: "lab", label: "Agent Lab", icon: FlaskConical },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
+          {/* Desktop Navigation (unchanged) */}
+          <nav className="hidden md:flex items-center gap-1 bg-silver-100/90 border border-silver-200/80 p-1 rounded-full">
+            {[
+              { id: "chat", label: "Genie", icon: MessageSquareText },
+              { id: "browse", label: "Browse", icon: Compass },
+              { id: "groups", label: "Groups", icon: Users },
+              { id: "orders", label: "Orders", icon: Package },
+              { id: "lab", label: "Agent Lab", icon: FlaskConical },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => navigateTab(item.id as Tab)}
+                  className={`inline-flex items-center gap-1.5 px-3 md:px-4 py-1.5 rounded-full text-[11px] font-semibold tracking-[0.02em] transition ${
+                    active
+                      ? "bg-forest-900 border border-gold-400/60 text-gold-200 shadow-soft"
+                      : "border border-transparent text-silver-600 hover:text-forest-900 hover:bg-white/70"
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 ${active ? "text-gold-300" : "text-silver-400"}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Desktop Right Actions + Mobile Cart & Hamburger */}
+          <div className="flex items-center gap-2 shrink-0">
+            {tab !== "lab" && (
               <button
-                key={item.id}
-                onClick={() => navigateTab(item.id as Tab)}
-                className={`inline-flex items-center gap-1.5 px-3 md:px-4 py-1.5 rounded-full text-[11px] font-semibold tracking-[0.02em] transition ${
-                  active
-                    ? "bg-forest-900 border border-gold-400/60 text-gold-200 shadow-soft"
-                    : "border border-transparent text-silver-600 hover:text-forest-900 hover:bg-white/70"
-                }`}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setShowMobileCart(true);
+                }}
+                aria-label="Open Cart"
+                className="lg:hidden relative p-2 rounded-full bg-gold-50 text-forest-900 border border-gold-300"
               >
-                <Icon className={`w-3.5 h-3.5 ${active ? "text-gold-300" : "text-silver-400"}`} />
-                <span className="hidden sm:inline">{item.label}</span>
+                <ShoppingBag className="w-4 h-4" />
+                {cart && cart.item_count > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-forest-900 text-gold-200 border border-gold-400/60 text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                    {cart.item_count}
+                  </span>
+                )}
               </button>
-            );
-          })}
-        </nav>
+            )}
 
-        <div className="flex items-center gap-2">
-          {tab !== "lab" && (
+            {/* Desktop Constraints & Profile (unchanged) */}
             <button
-              onClick={() => setShowMobileCart(true)}
-              className="lg:hidden relative p-2 rounded-full bg-gold-50 text-forest-900 border border-gold-300"
+              onClick={() => setShowConstraints(true)}
+              className="hidden md:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white hover:bg-gold-50/50 text-xs font-semibold text-forest-900 shadow-soft transition"
             >
-              <ShoppingBag className="w-4 h-4" />
-              {cart && cart.item_count > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-forest-900 text-gold-200 border border-gold-400/60 text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
-                  {cart.item_count}
-                </span>
+              <SlidersHorizontal className="w-3.5 h-3.5 text-gold-600" />
+              <span>Active Constraints</span>
+              {constraints && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    constraints.conflict?.has_conflict ? "bg-[#a33333] animate-pulse" : "bg-forest-600"
+                  }`}
+                />
               )}
             </button>
-          )}
-          <button
-            onClick={() => setShowConstraints(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white hover:bg-gold-50/50 text-xs font-semibold text-forest-900 shadow-soft transition"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-gold-600" />
-            <span className="hidden md:inline">Active Constraints</span>
-            {constraints && (
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  constraints.conflict?.has_conflict ? "bg-[#a33333] animate-pulse" : "bg-forest-600"
-                }`}
-              />
-            )}
-          </button>
-          <button
-            onClick={() => setShowProfile(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white hover:bg-gold-50/50 text-xs font-semibold text-forest-900 shadow-soft transition"
-          >
-            <UserIcon className="w-3.5 h-3.5 text-gold-600" />
-            <span>Profile</span>
-          </button>
+            <button
+              onClick={() => setShowProfile(true)}
+              className="hidden md:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-silver-200 hover:border-gold-400 bg-white hover:bg-gold-50/50 text-xs font-semibold text-forest-900 shadow-soft transition"
+            >
+              <UserIcon className="w-3.5 h-3.5 text-gold-600" />
+              <span>Profile</span>
+            </button>
+
+            {/* Mobile Hamburger Toggle */}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+              aria-expanded={mobileMenuOpen}
+              className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-full border border-silver-200 bg-white hover:border-gold-400 text-forest-900 shadow-soft transition"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
+
+        {/* Mobile Collapsible Menu Drawer */}
+        {mobileMenuOpen && (
+          <div className="md:hidden border-t border-silver-200/80 bg-[#fdfcf9] px-4 py-3 space-y-2 shadow-[0_10px_28px_-10px_rgba(7,22,16,0.18)]">
+            <nav className="grid grid-cols-1 gap-1" aria-label="Mobile navigation">
+              {[
+                { id: "chat", label: "Genie", icon: MessageSquareText },
+                { id: "browse", label: "Browse", icon: Compass },
+                { id: "groups", label: "Groups", icon: Users },
+                { id: "orders", label: "Orders", icon: Package },
+                { id: "lab", label: "Agent Lab", icon: FlaskConical },
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTab(item.id as Tab)}
+                    className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition ${
+                      active
+                        ? "bg-forest-900 border border-gold-400/60 text-gold-200 shadow-soft"
+                        : "text-forest-950 hover:bg-silver-100/80 border border-transparent"
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 ${active ? "text-gold-300" : "text-gold-700"}`} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="pt-2 border-t border-silver-200/80 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setShowConstraints(true);
+                }}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-silver-200 bg-white text-xs font-semibold text-forest-900"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-gold-600" />
+                <span>Constraints</span>
+                {constraints && (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      constraints.conflict?.has_conflict ? "bg-[#a33333] animate-pulse" : "bg-forest-600"
+                    }`}
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setShowProfile(true);
+                }}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-silver-200 bg-white text-xs font-semibold text-forest-900"
+              >
+                <UserIcon className="w-3.5 h-3.5 text-gold-600" />
+                <span>Profile</span>
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Main Layout */}
