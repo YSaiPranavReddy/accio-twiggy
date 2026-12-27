@@ -130,6 +130,40 @@ export function formatReplyForSpeech(text: string): string {
   return out;
 }
 
+/**
+ * Split sanitized speech text into short chunks so browser speech engines
+ * (especially Chrome/Edge on Windows) cancel promptly when muted mid-reply.
+ */
+export function splitSpeechChunks(text: string, maxLen = 140): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+  const sentences = clean.match(/[^.!?]+[.!?]*|[^.!?]+$/g) ?? [clean];
+  const chunks: string[] = [];
+  let current = "";
+  for (const raw of sentences) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (!current) {
+      current = part;
+    } else if (current.length + 1 + part.length <= maxLen) {
+      current = `${current} ${part}`;
+    } else {
+      chunks.push(current);
+      current = part;
+    }
+    while (current.length > maxLen) {
+      const cut = current.lastIndexOf(",", maxLen);
+      const spaceCut = current.lastIndexOf(" ", maxLen);
+      const splitAt = cut > maxLen * 0.4 ? cut + 1 : spaceCut > 0 ? spaceCut : maxLen;
+      chunks.push(current.slice(0, splitAt).trim());
+      current = current.slice(splitAt).trim();
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.filter(Boolean);
+}
+
 export function pickSynthesisVoice(
   voices: readonly SpeechSynthesisVoice[],
   lang: VoiceLanguage,

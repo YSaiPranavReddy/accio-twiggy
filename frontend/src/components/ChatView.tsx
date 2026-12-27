@@ -29,6 +29,7 @@ import {
   appendTranscript,
   formatReplyForSpeech,
   pickSynthesisVoice,
+  splitSpeechChunks,
   useVoiceInput,
   type VoiceLanguage,
 } from "../hooks/useVoiceInput";
@@ -437,6 +438,9 @@ export const ChatView: React.FC<Props> = ({
   const speakRepliesRef = useRef(speakReplies);
   const voiceLangRef = useRef(voiceLang);
   const muteVersionRef = useRef(0);
+  const ttsRunIdRef = useRef(0);
+  const ttsQueueRef = useRef<string[]>([]);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const prevSessionIdRef = useRef<string | null>(sessionId);
 
   activeRef.current = active;
@@ -445,9 +449,22 @@ export const ChatView: React.FC<Props> = ({
 
   const stopSpeech = useCallback(() => {
     muteVersionRef.current += 1;
+    ttsRunIdRef.current += 1;
+    ttsQueueRef.current = [];
+    const prevUtter = activeUtteranceRef.current;
+    activeUtteranceRef.current = null;
+    if (prevUtter) {
+      prevUtter.onend = null;
+      prevUtter.onerror = null;
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
-        window.speechSynthesis.cancel();
+        const synth = window.speechSynthesis;
+        // pause() before cancel() flushes active Windows SAPI/Chrome buffers immediately
+        if (synth.speaking || synth.pending) {
+          synth.pause?.();
+        }
+        synth.cancel();
       } catch {
         // Ignore TTS cancellation errors
       }
@@ -599,34 +616,78 @@ export const ChatView: React.FC<Props> = ({
       return;
     }
     const spoken = formatReplyForSpeech(text);
-    if (!spoken) return;
+    const chunks = splitSpeechChunks(spoken);
+    if (!chunks.length) return;
+
+    const synth = window.speechSynthesis;
+    const runId = ttsRunIdRef.current + 1;
+    ttsRunIdRef.current = runId;
+    ttsQueueRef.current = chunks;
+
+    const prevUtter = activeUtteranceRef.current;
+    activeUtteranceRef.current = null;
+    if (prevUtter) {
+      prevUtter.onend = null;
+      prevUtter.onerror = null;
+    }
+
     try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(spoken);
-      utter.lang = voiceLangRef.current;
-      utter.rate = 1.03;
-      const matchedVoice = pickSynthesisVoice(
-        window.speechSynthesis.getVoices(),
-        voiceLangRef.current,
-      );
-      if (matchedVoice) {
-        utter.voice = matchedVoice;
+      synth.cancel();
+      // Recover if a prior pause()+cancel() left the browser queue paused
+      if (synth.paused) {
+        synth.resume?.();
       }
-      window.speechSynthesis.speak(utter);
+      const matchedVoice = pickSynthesisVoice(synth.getVoices(), voiceLangRef.current);
+
+      const speakNext = () => {
+        if (
+          runId !== ttsRunIdRef.current ||
+          !speakRepliesRef.current ||
+          !activeRef.current
+        ) {
+          activeUtteranceRef.current = null;
+          ttsQueueRef.current = [];
+          return;
+        }
+        const nextChunk = ttsQueueRef.current.shift();
+        if (!nextChunk) {
+          activeUtteranceRef.current = null;
+          return;
+        }
+        const utter = new SpeechSynthesisUtterance(nextChunk);
+        utter.lang = voiceLangRef.current;
+        utter.rate = 1.03;
+        if (matchedVoice) {
+          utter.voice = matchedVoice;
+        }
+        utter.onend = () => {
+          if (runId !== ttsRunIdRef.current) return;
+          speakNext();
+        };
+        utter.onerror = () => {
+          if (runId !== ttsRunIdRef.current) return;
+          activeUtteranceRef.current = null;
+          ttsQueueRef.current = [];
+        };
+        activeUtteranceRef.current = utter;
+        synth.speak(utter);
+      };
+
+      speakNext();
     } catch {
-      // Ignore TTS failures
+      activeUtteranceRef.current = null;
+      ttsQueueRef.current = [];
     }
   }, []);
 
   const toggleSpeakReplies = () => {
-    setSpeakReplies((prev) => {
-      const next = !prev;
-      speakRepliesRef.current = next;
-      if (!next) {
-        stopSpeech();
-      }
-      return next;
-    });
+    const next = !speakRepliesRef.current;
+    speakRepliesRef.current = next;
+    if (!next) {
+      // Cancel synchronously inside the click handler instead of inside a state updater
+      stopSpeech();
+    }
+    setSpeakReplies(next);
   };
 
   const sendMessage = async (textOverride?: string) => {
