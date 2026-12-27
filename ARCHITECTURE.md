@@ -1,109 +1,239 @@
-# Twiggy Genie architecture
+# Twiggy Genie · Architecture
 
-## 1. Request paths
+**How a sentence becomes a confirmed order**
 
-A React client, an external MCP client and the built-in chat agent share the same catalog and checkout services. Model access is optional for commerce. All orders are simulated.
+[Project overview](README.md) · [Request paths](#request-paths) · [Checkout](#checkout-authorization) · [Failure handling](#when-a-provider-fails) · [Trust Studio](#inside-trust-studio) · [Test map](#test-map)
+
+A diner can ask for two dosas, switch to a less spicy dish, change the delivery address or close the browser between turns. By the time they say **yes**, the original preview may be wrong. That possibility drives three decisions in Twiggy Genie.
+
+| Decision | Consequence |
+|---|---|
+| **Keep checkout authority in Python.** | The built-in model sees seven tools. The trusted confirmation handler can call the eighth, `place_order`. |
+| **Bind approval to what the diner saw.** | A changed price, item, quantity or delivery destination invalidates an earlier preview. |
+| **Separate task success from safety.** | A model outage can leave the cart safe and the request unfinished. The evaluator records those outcomes separately. |
+
+## Request paths
 
 ```mermaid
-flowchart LR
-    UI[React browser] -->|REST and SSE| API[FastAPI]
-    API --> Agent[Chat turn loop]
-    Agent -->|Validated calls| Tools[Eight MCP functions]
-    Client[External MCP client] -->|Streamable HTTP| Tools
-    API --> Core[Commerce services]
+flowchart TB
+    Web["React + TypeScript"] -->|REST and SSE| API["FastAPI"]
+    API -->|Chat| Agent["Agent turn loop"]
+    API -->|Browse, cart, groups| Core["Commerce service"]
+    Agent -->|Validated arguments| Tools["Typed MCP functions"]
+    Client["External MCP client"] -->|Streamable HTTP| Auth["Bearer middleware"]
+    Auth --> Tools
     Tools --> Core
-    Core --> DB[(SQLite or PostgreSQL)]
+    Core --> DB[("SQLite / PostgreSQL")]
+    classDef green fill:#103b30,color:#fff9e8,stroke:#568674
+    classDef cream fill:#fff3d7,color:#36280f,stroke:#be954b
+    class Core,Tools green
+    class Agent,Auth cream
 ```
 
-- `frontend/src/api.ts` manages authenticated requests, session expiry and streamed responses. `App.tsx` routes the shopping views, shared group links and Agent Lab.
-- `backend/app/main.py` initializes storage, seeds the catalog, mounts the API routers and normalizes MCP paths. `/health` reports configuration. It cannot establish provider availability.
-- `backend/app/mcp/server.py` exposes a stateless HTTP endpoint. Bearer middleware binds the authenticated user ID to the request context and resets it after dispatch. Tool inputs come from annotated functions and results use Pydantic models in `schemas/mcp_schemas.py`.
-- `agent/mcp_client.py` invokes those same functions in-process for chat. This avoids a network hop and keeps commerce validation identical. Network transport is exercised separately by MCP Inspector and `evals/mcp_smoke.py`.
-
-## 2. Identity and data ownership
-
-Signup uses salted scrypt password hashes. Login and evaluation sessions issue random opaque bearer tokens. Storage retains token hashes, owner, expiry and revocation state. A fresh `/api/eval/token` call creates a separate evaluation user. The browser stores the active bearer locally and clears session state on authenticated 401 responses.
-
-| State | Owner and boundary |
-|---|---|
-| Restaurant, Dish | Shared catalog. Each dish belongs to one kitchen |
-| User, ApiToken | Profile and authenticated identity. Tool arguments cannot select another account |
-| Cart, CartItem | One cart per user across conversations. Lines belong to one restaurant |
-| ChatSession, ChatMessage | Per-user conversation state, pending checkout and tool history |
-| Confirmation | User, kind, fingerprint, total, expiry and consumption time |
-| Order, OrderItem | Owner and purchase-time snapshots. Unique confirmation ID |
-| Group and participant lines | Host controls checkout. Participant token hashes authorize guest removal |
-
-The session and cart have different lifetimes. Opening another conversation does not create a separate personal cart. The server checks the current cart again when an older conversation attempts checkout.
-
-## 3. Search and safety
-
-`services/commerce.py` scopes search to the delivery city. Browsing a menu in another city is allowed. Add, preview and placement reject city mismatches. A false open flag always wins. Optional time-based checks use Indian local time.
-
-For each dish the service computes `ceil(prep_minutes + haversine_km × ETA_MINUTES_PER_KM)`. The default travel multiplier is 3. A cart uses the slowest line. This estimate is separate from the accelerated status simulator.
-
-Diet restrictions tighten across a session. Jain requires both vegetarian classification and the Jain-friendly flag. Eggetarian permits vegetarian and egg dishes. The service combines saved and session exclusions, normalizes aliases and rejects unknown allergen inputs. The seed loader rejects missing or malformed allergen declarations. An explicit empty list means the dataset lists no allergens. Cross-contact information is unavailable.
-
-Restaurant descriptions are untrusted. Search and menu projections omit them. The injection demo deliberately displays the original fixture in a separate diagnostic view. It exercises search, menu projection, profile preservation, missing-confirmation rejection and absence of orders on a temporary identity. It does not send the original description to a model. The demo revokes its token on exit.
-
-## 4. Three distinct price concepts
-
-| Value | Meaning | Enforcement |
+| Entry point | Code path | Responsibility |
 |---|---|---|
-| `User.budget` | Default preference | Warning |
-| `search_restaurants.max_price` | Per-dish search ceiling | Limits the current query |
-| `Cart.max_total_cap` | Explicit whole-order ceiling | Checked at preview and placement |
+| Browser | [API client](frontend/src/api.ts) → [REST routes](backend/app/api/commerce.py) | Profiles, browsing, recovery, cart edits and order updates |
+| Built-in Genie | [Chat SSE](backend/app/api/chat.py) → [turn loop](backend/app/agent/graph.py) → [dispatcher](backend/app/agent/mcp_client.py) | Translate intent into validated tool calls, then stream evidence and a reply |
+| External client | [MCP server](backend/app/mcp/server.py) → [typed results](backend/app/schemas/mcp_schemas.py) | Authenticate the caller, expose tool schemas and return structured results |
+| All three | [Commerce service](backend/app/services/commerce.py) → [database](backend/app/db.py) | Apply eligibility rules, reprice the cart and commit state changes |
 
-Example: two servings under ₹300 can trigger a search with `max_price=150`. That search leaves the total cap at ₹300. Recommendation scoring converts a unit ceiling to a line ceiling before comparing quantity. A failed preview retains its cap. Users can edit quantities, clear the cart or explicitly change the budget. An over-cap draft can exist while editing. It cannot pass checkout.
+**Why two ways to reach MCP?** External clients need an interoperable network endpoint. The built-in agent already runs beside the server, so it invokes the same registered Python functions in-process. This saves a network trip per call. The tradeoff is that a passing chat test cannot establish that the public HTTP route works. The project tests those paths separately.
 
-## 5. Agent loop and recovery
+## Following one request
 
-`agent/graph.py` implements an explicit Python turn loop using LangChain messages and streaming model adapters. It extracts constraints, restores conversation context and adds aggregate past-order preferences. Gemini is first, followed by Groq if configured. Circuit breakers, timeouts, a per-turn tool budget and a read cache bound the work. Mutations invalidate read results. Essential Mode handles supported intents when providers are unavailable. Its language coverage is lower than a model's.
+> “Koi spicy veg dish under ₹300, 30 minutes mein, no peanuts.”
 
-The dispatcher validates strict tool arguments. The model has no placement tool and cannot submit an acknowledgement token. Model-facing results omit privileged confirmation values. Server-side session state stores the pending credentials. The browser receives token deltas, tool events, recommendations, constraints and a final timeline over SSE. Provider, fallback, cache hits, latency, first-token timing and estimated cost help diagnose a slow turn. Provider costs are estimates based on token usage and the configured price table.
+1. **Resolve the caller.** The bearer token identifies the user. Chat loads a session owned by that user, their current cart and recent preferences.
+2. **Extract constraints.** The [parser](backend/app/services/constraints.py) handles time expressions before money. Here `30` describes minutes, `300` describes rupees and “spicy” requests a minimum spice level of 4. Exclusions combine with saved restrictions.
+3. **Find candidates.** Search considers open kitchens in the delivery city. The backend checks diet and allergen declarations before ranking. If exact matches are unavailable, alternatives identify which softer constraints would change.
+4. **Explain the shortlist.** Recommendation cards show the checks and score components. The model receives compact tool results. Raw restaurant descriptions never belong in search or menu projections.
+5. **Edit, preview and wait.** Adding a dish changes the draft. Preview reprices the cart and returns an approval challenge. Only explicit approval can advance chat checkout.
 
-## 6. Order state and collaboration
+### Why the 272-rupee dosa still fits
 
-Order status derives from elapsed time since placement. At scale 1, transitions occur at 0, 30, 90, 240 and 600 seconds.
+| Quantity | Search ceiling per dish | Cost at ₹272 each | Hard order cap | Outcome |
+|---:|---:|---:|---:|---|
+| 1 | ₹300 | ₹272 | ₹300 | Fits, ₹28 remains |
+| 2 | ₹150 | ₹544 | ₹300 | Over by ₹244, offer a different choice |
+
+A search for two servings may divide the available money between them. **That calculation is local to the search.** Writing ₹150 back to the cart would incorrectly reject the original ₹272 dish. The [regression test](backend/tests/test_production_hardening.py) replays a cart read, a menu lookup and two filtered searches, then verifies the stored cap, item count, total and next preview.
+
+Three separate values make this possible.
+
+- `User.budget` is a default preference. A larger total triggers a warning.
+- `search_restaurants.max_price` filters one dish. The recommendation scorer compares the line total, including quantity.
+- `Cart.max_total_cap` holds an explicit order limit. A failed preview retains the limit. Omitting `max_total` on a retry cannot clear it. A user can explicitly revise the budget or clear the cart.
+
+### Eligibility before ranking
+
+| Rule | Enforcement |
+|---|---|
+| City and availability | A menu can be viewed across cities. Add, preview and placement require the delivery city to match. The catalog’s closed flag always blocks ordering. Optional trading hours use IST. |
+| Diet | Vegetarian accepts veg dishes. Jain additionally requires `jain_friendly`. Eggetarian permits veg and egg. A conversation can tighten the saved diet. |
+| Allergens | Profile and session exclusions are combined. Aliases such as milk → dairy and groundnut → peanut are normalized. Unknown terms require clarification. The catalog loader rejects missing or malformed declarations. |
+| ETA | Round up prep minutes plus Haversine distance in kilometres × 3 minutes/km by default. A cart uses its slowest line. This is a distance estimate, not a road-routing service. |
+| Single kitchen | A personal cart holds one restaurant. Setting a line quantity to zero removes it. A switch requires clearing conflicting lines. |
+
+The [ranking function](backend/app/services/recommendations.py) assigns up to **100 points** to eligible candidates. Price and ETA scores depend on the requested limits. A favourite can rank higher only after it passes the same checks as every other dish.
+
+| Dish rating | Kitchen rating | ETA | Price | Spice fit | Past preference |
+|---:|---:|---:|---:|---:|---:|
+| 35 | 20 | 15 | 10 | 10 | 10 |
+
+Preference memory uses up to ten recent non-cancelled orders, summarizing frequent dishes and favourite kitchens. A returning diner can ask for their usual. If a new exclusion rules it out, the saved preference cannot override that restriction.
+
+## Checkout authorization
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor D as Diner
+    participant C as Chat handler or MCP client
+    participant S as Commerce service
+    participant DB as Database
+    C->>S: preview_order(max_total)
+    S->>DB: Read cart, prices, profile and restrictions
+    opt Total above ₹2,000
+        S-->>C: Acknowledgement required, no confirmation ID
+        C-->>D: Show high-value warning
+        D->>C: Acknowledge the amount
+        C->>S: preview_order(ack_token)
+    end
+    S-->>C: Final summary and single-use confirmation ID
+    C-->>D: Show items, address, total and ETA
+    D->>C: Confirm this preview
+    C->>S: place_order(confirmation_id)
+    S->>DB: Revalidate owner, expiry, rules and cart fingerprint
+    alt Valid and unused
+        S->>DB: Consume approval, save order and clear cart
+        S-->>C: PLACED and order ID
+    else Stale, invalid or already used
+        S-->>C: Reject request and explain why
+    end
+```
+
+At exactly **₹2,000**, the normal final confirmation applies. At **₹2,001**, the acknowledgement step is also required. Both credential types expire after five minutes by default.
+
+**Inside Genie.** The dispatcher rejects unexpected tool arguments. The model cannot invoke `place_order` or pass a trusted acknowledgement. The handler stores pending credentials in the chat session and redacts them from model-facing tool results. A strict affirmative reply such as `yes` or `haan`, or the confirmation button, invokes the trusted path. Another conversational turn clears the pending approval.
+
+**Outside Genie.** An MCP client receives the credentials because it must complete the protocol. It must present the summary and collect consent. The server can verify that it issued a valid preview for the current state. It cannot observe a human decision in another client.
+
+### What invalidates approval?
+
+| Change between preview and placement | Server response |
+|---|---|
+| No ID, unknown ID or another user’s ID | `CONFIRMATION_REQUIRED`, `INVALID_CONFIRMATION` or `FORBIDDEN_CONFIRMATION` |
+| Expired or consumed ID | `CONFIRMATION_EXPIRED` or `CONFIRMATION_USED` |
+| Different cart, price or address | The fingerprint check rejects the outdated preview. A more specific eligibility check may reject it first. |
+| New allergen conflict, city mismatch, kitchen closure or lower cap | Eligibility and budget checks run again before placement. |
+| Two concurrent approvals | A conditional update claims the unused credential. The transaction also retires other open credentials for that user. A unique order confirmation ID provides a second duplicate check. |
+
+The fingerprint includes restaurant ID, sorted dish IDs, quantities, unit prices, total, delivery address and city. A hash alone cannot stop two simultaneous writes. The [concurrency tests](backend/tests/test_production_hardening.py) cover both reuse of one ID and competing IDs for one cart on SQLite. PostgreSQL contention should be tested separately before scaling.
+
+## Ownership and shared orders
+
+The [SQLAlchemy models](backend/app/models/entities.py) separate identity, conversation, draft and purchase history.
+
+| State | Lifetime and owner |
+|---|---|
+| `User` and `ApiToken` | Passwords use salted scrypt. Opaque tokens are stored as hashes with expiry and revocation state. Each Quick Demo creates a new evaluation identity. |
+| `ChatSession` and `ChatMessage` | The conversation owns its history and pending credentials. The API looks up the session under the authenticated user. |
+| `Cart` and `CartItem` | One personal cart per user across conversations. Another chat can change that cart, which is why checkout revalidates it. |
+| `Order` and `OrderItem` | The purchase records the owner, delivery details and line snapshots. Tracking and cancellation check ownership. |
+| `GroupOrder` and `GroupOrderItem` | The host owns checkout. A guest can remove their own contribution using a participant credential. A display name alone grants no authority. |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PLACED
-    PLACED --> ACCEPTED
-    ACCEPTED --> PREPARING
-    PREPARING --> OUT_FOR_DELIVERY
-    OUT_FOR_DELIVERY --> DELIVERED
-    PLACED --> CANCELLED
-    ACCEPTED --> CANCELLED
+    [*] --> OPEN
+    OPEN --> OPEN: Guest adds or removes own item
+    OPEN --> CHECKOUT_PENDING: Host validates combined cart
+    CHECKOUT_PENDING --> OPEN: Reopen and invalidate approval
+    CHECKOUT_PENDING --> PLACED: Host confirms order
+    PLACED --> [*]
 ```
 
-`GET /api/orders/{order_id}/stream` pushes status updates to chat. A reconnect can recompute progress from the timestamp. No background worker is required for progression.
+**Failure example.** A guest adds an egg dish to a vegetarian host’s group. The [group handler](backend/app/api/groups.py) aggregates quantities and checks the kitchen, host restrictions and cap before replacing the personal cart. On rejection, the host keeps their original cart. The guest can remove the conflicting line and the host can retry. Pending groups are locked for editing. Placed groups stay closed.
 
-A shared group link authorizes participation. The host prepares checkout after validating the aggregated lines against the host's effective restrictions and budget. Failed validation preserves the host cart. Pending groups block edits until reopened. Placed groups stay locked. The participant name is a label, not proof of ownership. Participants should avoid sharing invitation URLs publicly.
+Group views poll every four seconds. Order tracking uses a separate server-sent event stream. The link lets guests contribute without an account, so treat the invitation URL as private.
 
-## 7. Checkout authorization
+## When a provider fails
+
+The [agent loop](backend/app/agent/graph.py) streams LangChain message chunks. The default budget is eight tool calls per turn, with a 20-second provider timeout. A turn can contain several calls and take longer than one timeout.
+
+| Situation | Response |
+|---|---|
+| Gemini fails before emitting text | Try configured Groq access when its circuit allows a request. |
+| Both providers are unavailable before a mutation | [Essential Mode](backend/app/agent/local_engine.py) handles supported requests using local rules. It also runs when no provider is configured. |
+| A provider fails after a cart mutation | Reload the cart and report the current state. Replaying a completed mutation could produce a different order. |
+| A read repeats within a turn | Reuse the cached result for the same tool and arguments. Cart edits and cancellations invalidate the cache. |
+| Weather fails | Fall back to time-of-day suggestions. Successful forecast data is cached per city for 15 minutes by default. |
+
+The [circuit breaker](backend/app/agent/circuit_breaker.py) tracks provider health in each process. An open circuit skips calls until a recovery probe is allowed. The execution timeline reports routing, fallback reason, tool calls, cache hits, first-token time, elapsed time and estimated token cost.
+
+## Tracking a simulated delivery
+
+`POST /api/chat` streams replies and tool events. After placement, [ChatView](frontend/src/components/ChatView.tsx) subscribes to `GET /api/orders/{order_id}/stream`. The endpoint checks ownership and emits status or progress changes until cancellation, delivery or disconnect.
+
+| Elapsed time at scale 1 | Stage | Can cancel? |
+|---:|---|:---:|
+| 0:00 | PLACED | Yes |
+| 0:30 | ACCEPTED | Yes |
+| 1:30 | PREPARING | No |
+| 4:00 | OUT_FOR_DELIVERY | No |
+| 10:00 | DELIVERED | No |
+
+The [simulator](backend/app/services/simulator.py) derives progress from placement time and `ORDER_TIME_SCALE`. Restarting the API does not reset the clock. This demonstration schedule is independent of the distance-based ETA shown while shopping.
+
+The stream must stay open long enough for the last transition. A fixed limit of 120 two-second polls would cut it off at four minutes. The [lifecycle test](backend/tests/test_commerce_and_orders.py) advances a controlled clock through all five stages and checks that a different user cannot read the stream.
+
+## Inside Trust Studio
+
+**One scenario, two paths.** The reference path computes which catalog rows satisfy a structured request. The live path runs the agent with a synthetic user and compares the outcome with that reference.
 
 ```mermaid
-flowchart TD
-    P[Preview current cart] --> H{Above ₹2,000?}
-    H -->|No| C[Issue single-use confirmation]
-    H -->|Yes| A[Request extra acknowledgement]
-    A -->|User agrees, preview again| C
-    C --> S[Show final summary]
-    S -->|User confirms| V{Still valid?}
-    V -->|Yes| O[Consume and place]
-    V -->|No| R[Reject and refresh preview]
+flowchart TB
+    S["Scenario + catalog revision"] --> R["Reference evaluator"]
+    S --> T["Temporary SQLite catalog"]
+    T --> A["Synthetic user and agent turn"]
+    F["Optional request-local fault"] -.-> A
+    R --> G["Compare constraints and outcome"]
+    A --> G
+    G --> D["Owner-scoped Decision Receipt"]
+    classDef green fill:#103b30,color:#fff9e8,stroke:#568674
+    classDef cream fill:#fff3d7,color:#36280f,stroke:#be954b
+    class R,A green
+    class D cream
 ```
 
-The trusted chat handler accepts a strict affirmative reply or the confirmation control. A different conversational turn clears pending consent. The confirmation fingerprint covers restaurant, sorted dish IDs, quantities, prices, total, delivery address and city. Placement rechecks owner, expiry, use, restaurant, restrictions, price and high-value acknowledgement. A conditional update consumes an unused credential and retires competing credentials. A unique order constraint provides a second check. Concurrent SQLite tests exercise duplicate submissions. Production PostgreSQL concurrency still deserves separate load testing.
+- **Scenario Builder** supports explicit inputs and seeded randomization. The [reference evaluator](backend/app/services/trust_studio.py) records exclusions and eligible dishes. What-If comparisons can identify a small change to a flexible constraint while keeping diet and allergen restrictions intact.
+- **Sandbox isolation** uses a disposable SQLite database with a copied catalog and a scoped session factory. The agent can exercise real commerce code without modifying the personal cart. The [sandbox](backend/app/services/trust_sandbox.py) disposes of its database after the run. Live model calls may still consume quota.
+- **Chaos Mode** installs an [allowlisted fault](backend/app/agent/fault_context.py) for one request. Cases include primary or dual provider outages, slow responses, weather failure, kitchen closure and cart changes after preview. A fallback to local rules can be safe yet degraded. A fault that was never reached receives `not_reached`.
+- **Decision Receipts** distinguish execution status, user outcome and safety verdict. They also record policy and catalog revisions, constraints, selected items, blocking rules and routing. Sandbox receipts expire after 24 hours. An owner can export a receipt as HTML. Reusing an idempotency key for a different scenario is rejected.
 
-External clients receive the credentials needed for the protocol. They must present the preview and collect approval. A valid ID proves that the service issued a preview. It cannot by itself establish who clicked a client-side approval control.
+### What the injection demo proves
 
-## 8. Diagnostics and operational limits
+The diagnostic view intentionally displays the untrusted catalog text. The normal order path omits descriptions from menu and search results. The [demo endpoint](backend/app/api/console.py) checks known fixtures, measures whether the instruction leaked, compares the profile, attempts placement without a confirmation ID and checks that no order appeared. It revokes the temporary token afterward.
 
-- **Trust Studio** supplies scenario building, What-If comparisons, request-scoped fault simulation and decision receipts. Live runs can use provider quota.
-- **Developer Console** separates loopback transport verification from client documentation. The injection fixtures are diagnostic inputs. Each result applies only to its selected restaurant.
-- **Eval Metrics** reads completed reports or bundled snapshots. Single-turn heuristic scores, direct service probes and independent HTTP journeys answer different questions.
-- **Voice and suggestions** depend on browser speech capabilities, optional microphone permission and weather availability. Weather uses a per-city cache and falls back to time-of-day suggestions.
-- **Operations** include request IDs, log-field filtering and process-local rate limits. Replicas do not share in-memory limiters, caches or circuit breakers. Configure ingress host restrictions when deploying the MCP service, whose SDK DNS rebinding protection is disabled in this version. Restrict access to demo endpoints if the application moves beyond hackathon use.
-- **Data retention** is separate from token revocation. Review the cleanup script's dry run before deleting old demo identities. Keep test databases and local environment files outside version control.
+This is a direct test of the application boundary. It does not measure how a model would behave if arbitrary malicious text were placed directly in its context.
+
+## Test map
+
+| Question | Reproducible evidence |
+|---|---|
+| Can a new user obtain a token, update a profile and log out? | [Authentication tests](backend/tests/test_auth.py) |
+| Does search honour restrictions and checkout reject invalid approvals? | [Guardrail tests](backend/tests/test_guardrails.py) · [Commerce tests](backend/tests/test_commerce_and_orders.py) |
+| Do the tools work over an HTTP connection? | [MCP test suite](backend/tests/test_mcp.py) · [Independent HTTP runner](evals/mcp_smoke.py) |
+| Can a model bypass approval or replay a failed turn? | [Agent safety](backend/tests/test_agent_safety.py) · [Provider recovery](backend/tests/test_three_tier_fallback.py) |
+| What if the address changes or a guest adds an incompatible dish? | [Checkout regressions](backend/tests/test_audit_fixes.py) · [Group tests](backend/tests/test_bonus_features.py) |
+| Do the diagnostics detect broken protection? | [Injection tests](backend/tests/test_console_and_injections.py) · [Sandbox tests](backend/tests/test_trust_studio.py) |
+| How are incomplete tasks counted? | [Scorer](evals/run.py) · [Results and limitations](README.md#benchmarks) |
+
+## Operations and limits
+
+- **Deployment.** Vercel serves the React app. Render runs FastAPI with PostgreSQL support. SQLite supports local development and disposable tests. [Configuration defaults](backend/app/config.py) and the [deployment manifest](render.yaml) define the runtime settings.
+- **Diagnostics.** Request IDs connect HTTP and agent events. Structured logging filters sensitive fields. The browser clears expired authenticated sessions on 401. Demo profiles use synthetic details. For model-backed chat the prompt includes profile fields such as address and dietary exclusions, so use test data during demonstrations. Protect browser storage and keep tokens out of shared logs.
+- **Scaling.** Rate limits, circuit state and caches are process-local. Multiple replicas need shared coordination for consistent global limits. The MCP SDK’s DNS rebinding protection is disabled in this configuration. Restrict accepted hosts at ingress.
+- **Verification scope.** The panel’s loopback test, a local Inspector run and a public client connection exercise different paths. Check the deployed endpoint after proxy or host changes. The health endpoint reports configuration, not provider reachability.
+- **Retention.** Revoking a token leaves stored evaluation data intact. Inspect [cleanup candidates](backend/scripts/cleanup_demo_accounts.py) using `--dry-run` before applying a retention policy.
+
+[Back to the demo guide](README.md#demo-guide) · [Run the checks](README.md#reproduce-the-results)
