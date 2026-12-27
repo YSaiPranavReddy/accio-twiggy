@@ -1,12 +1,16 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Mic,
+  MicOff,
   Send,
   ShieldAlert,
   Sparkles,
+  Square,
   User as UserIcon,
   Volume2,
   VolumeX,
@@ -21,6 +25,13 @@ import {
   streamConfirm,
   subscribeOrderStream,
 } from "../api";
+import {
+  appendTranscript,
+  formatReplyForSpeech,
+  pickSynthesisVoice,
+  useVoiceInput,
+  type VoiceLanguage,
+} from "../hooks/useVoiceInput";
 import type {
   CartData,
   ChatMessage,
@@ -36,6 +47,7 @@ import { RecommendationCards } from "./RecommendationCards";
 interface Props {
   user: User;
   llmConfigured: boolean;
+  active?: boolean;
   onCartUpdate: (cart: CartData) => void;
   onOrderUpdate: (order: OrderData) => void;
   onConstraintsUpdate: (constraints: ConstraintTrackerState) => void;
@@ -398,6 +410,7 @@ export const OrderCardInline: React.FC<{ order: OrderData; onCancel?: (id: strin
 export const ChatView: React.FC<Props> = ({
   user,
   llmConfigured,
+  active = true,
   onCartUpdate,
   onOrderUpdate,
   onConstraintsUpdate,
@@ -414,10 +427,52 @@ export const ChatView: React.FC<Props> = ({
   const [showTodPicks, setShowTodPicks] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>("en-IN");
   const [essentialMode, setEssentialMode] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const abortRefs = useRef<AbortController[]>([]);
   const hydratedRef = useRef(false);
+  const activeRef = useRef(active);
+  const speakRepliesRef = useRef(speakReplies);
+  const voiceLangRef = useRef(voiceLang);
+  const muteVersionRef = useRef(0);
+  const prevSessionIdRef = useRef<string | null>(sessionId);
+
+  activeRef.current = active;
+  speakRepliesRef.current = speakReplies;
+  voiceLangRef.current = voiceLang;
+
+  const stopSpeech = useCallback(() => {
+    muteVersionRef.current += 1;
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore TTS cancellation errors
+      }
+    }
+  }, []);
+
+  const voice = useVoiceInput({
+    lang: voiceLang,
+    disabled: streaming,
+    onBeforeStart: () => {
+      stopSpeech();
+    },
+    onFinalTranscript: (finalText, originalDraft) => {
+      setInput(appendTranscript(originalDraft, finalText));
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+    },
+    onCancelRestore: (originalDraft) => {
+      setInput(originalDraft);
+    },
+  });
+  const isVoiceBusy = voice.status !== "idle";
+  const voiceCancelRef = useRef(voice.cancel);
+  voiceCancelRef.current = voice.cancel;
 
   // Persist & hydrate active chat session across page reloads
   useEffect(() => {
@@ -484,8 +539,41 @@ export const ChatView: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       abortRefs.current.forEach((c) => c.abort());
+      stopSpeech();
     };
-  }, []);
+  }, [stopSpeech]);
+
+  // Cancel active mic recognition and playback when navigating away from Genie
+  useEffect(() => {
+    if (!active) {
+      voiceCancelRef.current();
+      stopSpeech();
+    }
+  }, [active, stopSpeech]);
+
+  // Cancel active mic recognition and playback when switching chat sessions
+  useEffect(() => {
+    const prev = prevSessionIdRef.current;
+    prevSessionIdRef.current = sessionId;
+    if (prev !== null && prev !== sessionId) {
+      voiceCancelRef.current();
+      stopSpeech();
+    }
+  }, [sessionId, stopSpeech]);
+
+  // Escape cancels active dictation and restores the original draft
+  useEffect(() => {
+    if (!isVoiceBusy) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        voiceCancelRef.current();
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isVoiceBusy]);
 
   const attachOrderStream = (msgId: string, orderId: string) => {
     const ctrl = new AbortController();
@@ -500,26 +588,60 @@ export const ChatView: React.FC<Props> = ({
     );
   };
 
-  const maybeSpeak = (text: string) => {
-    if (!speakReplies || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  const maybeSpeak = useCallback((text: string, turnMuteVersion?: number) => {
+    if (
+      !speakRepliesRef.current ||
+      !activeRef.current ||
+      (turnMuteVersion !== undefined && turnMuteVersion !== muteVersionRef.current) ||
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window)
+    ) {
+      return;
+    }
+    const spoken = formatReplyForSpeech(text);
+    if (!spoken) return;
     try {
       window.speechSynthesis.cancel();
-      const plain = text.replace(/[*`#]/g, "");
-      const utter = new SpeechSynthesisUtterance(plain);
-      utter.rate = 1.05;
+      const utter = new SpeechSynthesisUtterance(spoken);
+      utter.lang = voiceLangRef.current;
+      utter.rate = 1.03;
+      const matchedVoice = pickSynthesisVoice(
+        window.speechSynthesis.getVoices(),
+        voiceLangRef.current,
+      );
+      if (matchedVoice) {
+        utter.voice = matchedVoice;
+      }
       window.speechSynthesis.speak(utter);
     } catch {
       // Ignore TTS failures
     }
+  }, []);
+
+  const toggleSpeakReplies = () => {
+    setSpeakReplies((prev) => {
+      const next = !prev;
+      speakRepliesRef.current = next;
+      if (!next) {
+        stopSpeech();
+      }
+      return next;
+    });
   };
 
   const sendMessage = async (textOverride?: string) => {
+    if (!textOverride && isVoiceBusy) return;
+    if (textOverride && isVoiceBusy) {
+      voice.cancel();
+    }
     const msg = (textOverride ?? input).trim();
     if (!msg || streaming) return;
+    voice.clearError();
     if (!textOverride) setInput("");
 
     const userMsgId = `u-${Date.now()}`;
     const aiMsgId = `a-${Date.now()}`;
+    const turnMuteVersion = muteVersionRef.current;
 
     setMessages((prev) => [
       ...prev.map((m) => ({ ...m, pendingConfirmation: null })),
@@ -593,7 +715,7 @@ export const ChatView: React.FC<Props> = ({
           },
         },
       );
-      if (fullText) maybeSpeak(fullText);
+      if (fullText) maybeSpeak(fullText, turnMuteVersion);
     } catch (err: any) {
       setMessages((prev) =>
         prev.map((m) => (m.id === aiMsgId ? { ...m, content: `Error: ${err.message}` } : m)),
@@ -605,6 +727,8 @@ export const ChatView: React.FC<Props> = ({
 
   const handleConfirmButton = async () => {
     if (!sessionId || streaming) return;
+    if (isVoiceBusy) voice.cancel();
+    const turnMuteVersion = muteVersionRef.current;
     const aiMsgId = `a-${Date.now()}`;
     setMessages((prev) => [
       ...prev.map((m) => ({ ...m, pendingConfirmation: null })),
@@ -650,7 +774,7 @@ export const ChatView: React.FC<Props> = ({
           }
         },
       });
-      if (fullText) maybeSpeak(fullText);
+      if (fullText) maybeSpeak(fullText, turnMuteVersion);
     } finally {
       setStreaming(false);
     }
@@ -658,6 +782,7 @@ export const ChatView: React.FC<Props> = ({
 
   const handleCancelConfirmation = async () => {
     if (!sessionId) return;
+    if (isVoiceBusy) voice.cancel();
     await api.cancelPendingConfirmation(sessionId);
     setMessages((prev) => [
       ...prev.map((m) => ({ ...m, pendingConfirmation: null })),
@@ -842,48 +967,234 @@ export const ChatView: React.FC<Props> = ({
       )}
 
       {/* Composer */}
-      <div className={`px-4 md:px-6 py-4 bg-[#fafaf8] ${essentialMode ? "" : "border-t border-silver-200"}`}>
+      <div className={`px-3 sm:px-6 py-3 sm:py-4 bg-[#fafaf8] ${essentialMode ? "" : "border-t border-silver-200"}`}>
+        {/* Polite live region for voice dictation status, preview, and errors */}
+        <div role="status" aria-live="polite" aria-atomic="true" className="max-w-4xl mx-auto">
+          {isVoiceBusy && (
+            <div className="mb-2.5 rounded-2xl border border-gold-400/80 bg-[#fdfcf9] px-3.5 py-2.5 shadow-soft space-y-2 motion-reduce:transition-none">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      voice.status === "listening"
+                        ? "bg-forest-700 motion-safe:animate-pulse"
+                        : "bg-gold-500"
+                    }`}
+                  />
+                  <span className="text-xs font-semibold text-forest-950">
+                    {voice.status === "listening" ? "Listening…" : "Finishing…"}
+                  </span>
+                  <div
+                    className="inline-flex items-center rounded-full border border-silver-200 bg-white p-0.5 text-[10px] font-semibold"
+                    role="group"
+                    aria-label="Voice language"
+                  >
+                    {(["en-IN", "hi-IN"] as const).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setVoiceLang(code)}
+                        disabled={voice.status === "finishing"}
+                        className={`px-1.5 py-0.5 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
+                          voiceLang === code
+                            ? "bg-forest-900 text-gold-200"
+                            : "text-silver-600 hover:text-forest-900"
+                        }`}
+                        title={code === "en-IN" ? "English (India)" : "Hindi (India)"}
+                      >
+                        {code === "en-IN" ? "EN" : "HI"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    aria-hidden="true"
+                    className="inline-flex items-center gap-[2.5px] h-5 px-2 rounded-full bg-forest-50 border border-gold-300/70"
+                    title={
+                      voice.hasLiveMeter
+                        ? "Live microphone frequency level"
+                        : "Waiting for microphone audio level"
+                    }
+                  >
+                    {voice.levels.map((lvl, idx) => {
+                      const activeScale =
+                        voice.status === "listening" && voice.hasLiveMeter
+                          ? Math.max(0.2, Math.min(1, 0.2 + lvl * 0.8))
+                          : 0.22;
+                      return (
+                        <span
+                          key={idx}
+                          style={{
+                            transform: `scaleY(${activeScale.toFixed(3)})`,
+                            opacity:
+                              voice.status === "listening" && voice.hasLiveMeter
+                                ? Math.max(0.5, Math.min(1, 0.5 + lvl * 0.5))
+                                : 0.4,
+                          }}
+                          className={`w-[2.5px] h-4 rounded-full origin-center transition-transform duration-75 motion-reduce:transition-none ${
+                            idx % 2 === 0 ? "bg-forest-800" : "bg-gold-500"
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={voice.stop}
+                    disabled={voice.status === "finishing"}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-forest-900 hover:bg-forest-800 disabled:opacity-50 border border-gold-400/60 text-gold-200 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 focus-visible:ring-offset-1"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>Stop</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      voice.cancel();
+                      window.requestAnimationFrame(() => inputRef.current?.focus());
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-silver-100 hover:bg-silver-200 border border-silver-200 text-silver-700 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 focus-visible:ring-offset-1"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-forest-900/90 leading-snug break-words">
+                {voice.transcript || (
+                  <span className="text-silver-500 italic">
+                    Speak your order — transcript will appear in the box to review before sending.
+                  </span>
+                )}
+              </p>
+            </div>
+          )}
+
+          {!isVoiceBusy && voice.error && (
+            <div className="mb-2.5 rounded-xl border border-gold-300 bg-gold-50/90 px-3 py-2 text-[11.5px] text-forest-950 flex items-center justify-between gap-2 shadow-soft">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 text-gold-700 shrink-0" />
+                <span className="leading-snug">{voice.error}</span>
+              </div>
+              <button
+                type="button"
+                onClick={voice.clearError}
+                aria-label="Dismiss voice message"
+                className="p-1 rounded-full text-silver-500 hover:text-forest-900 hover:bg-gold-100 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (isVoiceBusy) return;
             sendMessage();
           }}
-          className="max-w-4xl mx-auto flex items-center gap-2 bg-white border border-silver-200 hover:border-gold-400/80 shadow-soft focus-within:border-forest-700 focus-within:ring-2 focus-within:ring-gold-300/60 rounded-2xl px-3 py-2 transition"
+          className="max-w-4xl mx-auto min-w-0 flex items-center gap-1.5 sm:gap-2 bg-white border border-silver-200 hover:border-gold-400/80 shadow-soft focus-within:border-forest-700 focus-within:ring-2 focus-within:ring-gold-300/60 rounded-2xl px-2 sm:px-3 py-2 transition motion-reduce:transition-none"
         >
           {todSuggestion && todSuggestion.recommendations.length > 0 && (
             <button
               type="button"
               onClick={() => setShowTodPicks(true)}
-              className="p-2 rounded-xl text-gold-600 hover:text-forest-900 hover:bg-gold-50 transition"
+              aria-label="Curated picks for weather and time of day"
+              className="p-2 rounded-xl text-gold-600 hover:text-forest-900 hover:bg-gold-50 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
               title="Curated picks for weather & time of day"
             >
               <Sparkles className="w-4 h-4" />
             </button>
           )}
           <input
+            ref={inputRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask Genie: 'spicy veg under ₹300 within 30 min' or 'make it two'..."
-            className="flex-1 bg-transparent outline-none text-sm text-forest-950 placeholder:text-silver-400"
+            readOnly={isVoiceBusy}
+            onChange={(e) => {
+              if (!isVoiceBusy) setInput(e.target.value);
+            }}
+            placeholder={
+              isVoiceBusy
+                ? "Listening… review text before sending"
+                : "Ask Genie: 'spicy veg under ₹300 within 30 min'..."
+            }
+            aria-label="Message Genie"
+            className="flex-1 min-w-0 bg-transparent outline-none text-sm text-forest-950 placeholder:text-silver-400 read-only:text-silver-600"
           />
           <button
             type="button"
-            onClick={() => setSpeakReplies((s) => !s)}
-            className={`p-2 rounded-xl transition ${
+            onClick={() => {
+              if (voice.status === "listening") {
+                voice.stop();
+              } else {
+                voice.start(input);
+              }
+            }}
+            disabled={streaming || voice.status === "finishing" || !voice.isSupported || !voice.isSecureContext}
+            aria-label={
+              !voice.isSupported
+                ? "Voice input not supported in this browser"
+                : !voice.isSecureContext
+                  ? "Voice input requires HTTPS or localhost"
+                  : voice.status === "listening"
+                    ? "Stop voice dictation"
+                    : voice.status === "finishing"
+                      ? "Finishing voice dictation"
+                      : `Start voice input (${voiceLang})`
+            }
+            aria-pressed={isVoiceBusy}
+            title={
+              !voice.isSupported
+                ? "Voice input isn’t supported in this browser"
+                : !voice.isSecureContext
+                  ? "Voice input requires HTTPS or localhost"
+                  : voice.status === "listening"
+                    ? "Stop listening"
+                    : `Dictate order (${voiceLang === "hi-IN" ? "Hindi - India" : "English - India"})`
+            }
+            className={`p-2 rounded-xl transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 focus-visible:ring-offset-1 disabled:opacity-45 disabled:cursor-not-allowed motion-reduce:transition-none ${
+              isVoiceBusy
+                ? "bg-forest-900 text-gold-200 border border-gold-400/70"
+                : "text-silver-500 hover:text-forest-900 hover:bg-gold-50 border border-transparent"
+            }`}
+          >
+            {voice.isSupported && voice.isSecureContext ? (
+              <Mic className={`w-4 h-4 ${voice.status === "listening" ? "motion-safe:animate-pulse" : ""}`} />
+            ) : (
+              <MicOff className="w-4 h-4" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={toggleSpeakReplies}
+            aria-label={speakReplies ? "Mute spoken replies" : "Enable spoken replies"}
+            aria-pressed={speakReplies}
+            className={`p-2 rounded-xl transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 focus-visible:ring-offset-1 ${
               speakReplies ? "text-gold-700 bg-gold-100" : "text-silver-500 hover:text-forest-900 hover:bg-gold-50"
             }`}
-            title="Toggle spoken replies"
+            title={speakReplies ? "Spoken replies on (click to mute)" : "Enable spoken replies"}
           >
             {speakReplies ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
           <button
             type="submit"
-            disabled={streaming || !input.trim()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/55 disabled:opacity-45 text-gold-200 text-xs font-bold tracking-wider uppercase transition"
+            disabled={streaming || isVoiceBusy || !input.trim()}
+            aria-label="Send message"
+            className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl bg-forest-900 hover:bg-forest-800 border border-gold-400/55 disabled:opacity-45 text-gold-200 text-xs font-bold tracking-wider uppercase transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 focus-visible:ring-offset-1"
           >
             <Send className="w-3.5 h-3.5" />
           </button>
         </form>
+
+        <p className="max-w-4xl mx-auto mt-1.5 px-1 text-[10px] leading-snug text-silver-500">
+          {!voice.isSupported
+            ? "Voice input isn’t supported in this browser — typing and audio playback remain available."
+            : !voice.isSecureContext
+              ? "Voice input requires HTTPS or localhost — typing and audio playback remain available."
+              : "Browser speech recognition may send audio to your browser’s speech service. Only reviewed text is sent to Twiggy."}
+        </p>
       </div>
 
       {/* Weather / Time-of-Day Curated Picks Modal */}

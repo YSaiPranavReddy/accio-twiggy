@@ -403,6 +403,7 @@ export function App() {
               key={user.id}
               user={user}
               llmConfigured={llmConfigured}
+              active={tab === "chat"}
               onCartUpdate={setCart}
               onConstraintsUpdate={setConstraints}
               onOrderUpdate={(o) => {
