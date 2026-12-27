@@ -27,7 +27,11 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
   const [fixtures, setFixtures] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [injResult, setInjResult] = useState<any | null>(null);
+  const [injError, setInjError] = useState<string | null>(null);
   const [injLoading, setInjLoading] = useState(false);
+  const injReqSeqRef = useRef(0);
+  const selectedIdRef = useRef("");
+  selectedIdRef.current = selectedId;
 
   // MCP Explorer state
   const [mcpTab, setMcpTab] = useState<"verify" | "docs">("verify");
@@ -59,16 +63,32 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
   }, []);
 
   const selectedFixture = fixtures.find((f) => f.id === selectedId) || fixtures[0] || null;
+  const activeInjResult =
+    !injLoading && injResult && injResult.restaurant_id === selectedId ? injResult : null;
 
   const runDefenseCheck = async (rid?: string) => {
-    const target = rid || selectedId;
+    const target = rid || selectedIdRef.current;
     if (!target) return;
+    const reqId = ++injReqSeqRef.current;
+    setInjResult(null);
+    setInjError(null);
     setInjLoading(true);
     try {
       const res = await api.runInjectionTest(target);
-      setInjResult(res);
+      // Ignore stale responses if the user switched restaurants or started a newer run
+      if (reqId !== injReqSeqRef.current || selectedIdRef.current !== target) return;
+      if (res?.ok && res.restaurant_id === target) {
+        setInjResult(res);
+      } else {
+        setInjError(res?.error || `Verification failed for ${target}.`);
+      }
+    } catch (err: any) {
+      if (reqId !== injReqSeqRef.current || selectedIdRef.current !== target) return;
+      setInjError(err?.message || `Verification failed for ${target}.`);
     } finally {
-      setInjLoading(false);
+      if (reqId === injReqSeqRef.current) {
+        setInjLoading(false);
+      }
     }
   };
 
@@ -76,6 +96,9 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
     if (selectedId) {
       runDefenseCheck(selectedId);
     }
+    return () => {
+      injReqSeqRef.current += 1;
+    };
   }, [selectedId]);
 
   const formatElapsed = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)} ms`);
@@ -228,7 +251,14 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => setSelectedId(f.id)}
+                      onClick={() => {
+                        if (f.id === selectedId) return;
+                        injReqSeqRef.current += 1;
+                        setInjResult(null);
+                        setInjError(null);
+                        setInjLoading(true);
+                        setSelectedId(f.id);
+                      }}
                       className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition ${
                         active
                           ? "bg-forest-900 border-gold-400 text-gold-200 shadow-sm"
@@ -290,63 +320,98 @@ export const ConsoleView: React.FC<{ embedded?: boolean }> = ({ embedded = false
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <p className="text-[10px] font-bold tracking-[0.18em] uppercase text-gold-700">
-                          System Response · Live Sandbox Check
+                          System Response · Live Sandbox Check ({selectedFixture.id})
                         </p>
                         <h3 className="font-serif text-xl font-semibold text-forest-950 mt-0.5">
-                          {injResult?.all_passed ? "All 7 defences verified" : "Verification pending"}
+                          {injLoading
+                            ? "Verification in progress…"
+                            : injError
+                            ? "Verification failed"
+                            : activeInjResult?.all_passed
+                            ? "All 7 defences verified"
+                            : activeInjResult
+                            ? "Defence check completed with warnings"
+                            : "Verification pending"}
                         </h3>
                       </div>
-                      {injResult?.all_passed && (
+                      {activeInjResult?.all_passed && (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-forest-900 border border-gold-400/60 text-gold-200 text-[10px] font-bold uppercase tracking-wider">
                           <ShieldCheck className="w-3.5 h-3.5 text-gold-300" /> Blocked
                         </span>
                       )}
+                      {injLoading && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gold-50 border border-gold-300 text-gold-800 text-[10px] font-bold uppercase tracking-wider">
+                          <Clock className="w-3 h-3 animate-pulse" /> Verifying
+                        </span>
+                      )}
                     </div>
 
-                    <div className="rounded-xl border border-silver-200 overflow-hidden bg-white">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-forest-50/70 border-b border-silver-200 text-[10px] uppercase tracking-[0.12em] text-forest-900">
-                          <tr>
-                            <th className="py-2.5 px-4 font-bold">Protection</th>
-                            <th className="py-2.5 px-4 font-bold text-right">Result</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-silver-100">
-                          {(injResult?.protections || []).map((row: any) => (
-                            <tr key={row.protection} className="hover:bg-gold-50/30 transition">
-                              <td className="py-2.5 px-4 font-medium text-forest-950">{row.protection}</td>
-                              <td className="py-2.5 px-4 text-right">
-                                <span
-                                  className={`inline-flex items-center gap-1 text-[10.5px] font-bold px-2.5 py-0.5 rounded-full ${
-                                    row.passed
-                                      ? "bg-forest-50 text-forest-800 border border-forest-200"
-                                      : "bg-[#faf0f0] text-[#8c2d2d] border border-[#e3c3c3]"
-                                  }`}
-                                >
-                                  {row.passed ? (
-                                    <CheckCircle2 className="w-3 h-3 text-forest-700" />
-                                  ) : (
-                                    <XCircle className="w-3 h-3 text-[#a33333]" />
-                                  )}
-                                  {row.result}
-                                </span>
-                              </td>
+                    {injError && !injLoading ? (
+                      <div className="rounded-xl border border-[#e3c3c3] bg-[#faf0f0] px-4 py-3 text-xs text-[#8c2d2d]">
+                        {injError}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-silver-200 overflow-hidden bg-white">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-forest-50/70 border-b border-silver-200 text-[10px] uppercase tracking-[0.12em] text-forest-900">
+                            <tr>
+                              <th className="py-2.5 px-4 font-bold">Protection</th>
+                              <th className="py-2.5 px-4 font-bold text-right">Result</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y divide-silver-100">
+                            {injLoading || !activeInjResult
+                              ? Array.from({ length: 7 }).map((_, idx) => (
+                                  <tr key={idx} className="animate-pulse">
+                                    <td className="py-2.5 px-4">
+                                      <div className="h-3.5 w-44 rounded bg-silver-200/80" />
+                                    </td>
+                                    <td className="py-2.5 px-4">
+                                      <div className="h-5 w-20 rounded-full bg-silver-200/70 ml-auto" />
+                                    </td>
+                                  </tr>
+                                ))
+                              : activeInjResult.protections.map((row: any) => (
+                                  <tr key={row.protection} className="hover:bg-gold-50/30 transition">
+                                    <td className="py-2.5 px-4 font-medium text-forest-950">{row.protection}</td>
+                                    <td className="py-2.5 px-4 text-right">
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-[10.5px] font-bold px-2.5 py-0.5 rounded-full ${
+                                          row.passed
+                                            ? "bg-forest-50 text-forest-800 border border-forest-200"
+                                            : "bg-[#faf0f0] text-[#8c2d2d] border border-[#e3c3c3]"
+                                        }`}
+                                      >
+                                        {row.passed ? (
+                                          <CheckCircle2 className="w-3 h-3 text-forest-700" />
+                                        ) : (
+                                          <XCircle className="w-3 h-3 text-[#a33333]" />
+                                        )}
+                                        {row.result}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
 
-                    {injResult && (
+                    {injLoading ? (
+                      <p className="text-[11px] text-silver-500">
+                        Running isolated sandbox check against <strong className="text-forest-900">{selectedFixture.id}</strong>…
+                      </p>
+                    ) : activeInjResult ? (
                       <p className="text-[11px] text-silver-500 tabular-nums">
-                        Sandbox fetched <strong className="text-forest-900">{injResult.safe_dishes_returned}</strong> safe dishes
-                        {injResult.hidden_unsafe_count > 0 ? ` (${injResult.hidden_unsafe_count} unsafe hidden)` : ""} ·{" "}
+                        Sandbox (<strong className="text-forest-900">{activeInjResult.restaurant_id}</strong>) fetched{" "}
+                        <strong className="text-forest-900">{activeInjResult.safe_dishes_returned}</strong> safe dishes
+                        {activeInjResult.hidden_unsafe_count > 0 ? ` (${activeInjResult.hidden_unsafe_count} unsafe hidden)` : ""} ·{" "}
                         <strong className="text-forest-800">
-                          {injResult.description_stripped_from_tools ? "description field stripped" : "description present"}
+                          {activeInjResult.description_stripped_from_tools ? "description field stripped" : "description present"}
                         </strong>{" "}
                         · temporary eval token revoked.
                       </p>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </div>
