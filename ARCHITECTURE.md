@@ -56,8 +56,7 @@ The SDK derives input schemas from [typed functions](backend/app/mcp/server.py).
 
 `add_to_cart` **sets** a line quantity. It defaults to one, accepts up to 50 and removes the line at zero. `view_cart` returns the current contents, total, ETA and restrictions. `preview_order` returns a summary and either an acknowledgement challenge or a ready-to-place confirmation. A high-value acknowledgement cannot serve as a placement credential.
 
-<details>
-<summary><strong>Client error handling and recovery</strong></summary>
+### Client errors and recovery
 
 A transport success can carry a business rejection. On `tools/call`, inspect `structuredContent.ok` and the error object before extracting a result. Missing required arguments can fail SDK validation before a tool runs.
 
@@ -71,8 +70,6 @@ A transport success can carry a business rejection. On `tools/call`, inspect `st
 | `CONFIRMATION_EXPIRED` or `CART_CHANGED` | Fetch the cart, preview the current state and ask again. |
 | `CONFIRMATION_USED` or `DUPLICATE_ORDER` | Check existing orders before attempting any new placement. |
 | `CANNOT_CANCEL` | Refresh tracking. Cancellation ends when preparation begins. |
-
-</details>
 
 ## Agent execution
 
@@ -96,8 +93,7 @@ The model receives the profile, cart, order preferences and up to 12 recent mess
 
 **Confirmation bypasses the model.** With a pending preview, a full-message match such as “yes” or “haan” goes directly to the trusted handler. “Yes, but make it two” takes the edit path and clears the pending chat state. The confirmation button uses `POST /api/chat/confirm`.
 
-<details>
-<summary><strong>Provider failover, repeated calls and latency</strong></summary>
+### Provider failover and caching
 
 The provider order is [Gemini → Groq](backend/app/agent/llm.py), followed by [Essential Mode](backend/app/agent/local_engine.py) for supported local requests. With no keys the agent enters local mode immediately. Local rules cover a narrower set of requests than the live models.
 
@@ -112,10 +108,7 @@ The turn cache is cleared on writes. The [circuit breaker](backend/app/agent/cir
 
 Tool events may precede the first text token. Time to first token measures streamed reply text. It can include multiple model and tool steps. The [cost estimator](backend/app/agent/llm.py) uses input and output token rates per provider and accumulates estimates across calls.
 
-</details>
-
-<details>
-<summary><strong>Streaming, voice and the chat interface</strong></summary>
+### Streaming and voice
 
 The client receives named Server-Sent Events. A turn can emit a subset of these events.
 
@@ -127,8 +120,6 @@ The client receives named Server-Sent Events. A turn can emit a subset of these 
 | `confirmation_required`, `order_status`, `done` | Render approval controls, show progress and finish the turn. |
 
 [ChatView](frontend/src/components/ChatView.tsx) keeps a voice draft separate from submission. The [voice hook](frontend/src/hooks/useVoiceInput.ts) detects browser speech recognition, supports Indian English and Hindi locales and lets the user review text. Cancel restores the prior draft. The speaker toggle uses browser speech synthesis for completed replies. Recognition and voice availability vary by browser and device. A speech service may process microphone audio remotely.
-
-</details>
 
 ## Eligibility and ranking
 
@@ -144,16 +135,13 @@ The client receives named Server-Sent Events. A turn can emit a subset of these 
 
 **Example.** With ₹300 available for two portions, a ₹150 per-dish filter makes sense. Saving ₹150 as the order limit would incorrectly invalidate the original ₹272 dosa. [The regression](backend/tests/test_production_hardening.py) checks that the cart still contains one dosa, retains ₹300 and can be previewed again.
 
-<details>
-<summary><strong>Recommendation scoring, memory and recovery</strong></summary>
+### Ranking and preference memory
 
 The [recommendation service](backend/app/services/recommendations.py) scores eligible candidates on a 100-point scale. Dish rating contributes up to 35, restaurant rating 20, ETA 15, price 10, spice fit 10 and past preferences 10. Price considers the requested quantity. A strong rating cannot offset an allergy conflict.
 
 Preference memory uses the last ten non-cancelled orders for this user. It counts restaurant visits and dish quantities, returning up to three restaurants and five frequently ordered dishes. [Cart recovery](backend/app/services/recovery.py) can suggest adjustments for the diner to review.
 
 Time-of-day suggestions work independently. Weather suggestions query Open-Meteo and [cache results](backend/app/services/weather_cache.py) by city for 15 minutes by default.
-
-</details>
 
 <br>
 
@@ -250,15 +238,12 @@ erDiagram
 | `group_order_items` | Group and dish references, participant name, owner token digest, dish details, price and quantity. |
 | `trust_studio_receipts` | Owner, optional idempotency key, request fingerprint, mode, catalog revision, scenario, receipt, response and expiry. |
 
-<details>
-<summary><strong>References, indexes and schema initialization</strong></summary>
+### Indexes and schema initialization
 
 - `orders.confirmation_id` is a unique value checked by the service. The order keeps its own receipt even if old confirmation rows are cleaned up.
 - `carts.source_group_id`, `group_orders.placed_order_id` and pending chat credentials are application-managed links. Clearing or reopening a group must also update the related checkout state.
 - Composite indexes support restaurants by city and open status, dishes by restaurant and price, orders by user and placement time, messages by session and creation time, and receipts by owner and creation time.
 - [Database initialization](backend/app/db.py) creates missing tables, applies selected additive column changes and creates missing indexes. SQLite foreign keys are enabled on connection. Existing deployments should use versioned migrations for destructive or complex schema changes.
-
-</details>
 
 ## Group orders
 
@@ -330,16 +315,13 @@ At ₹249 with the original deadline there are still zero options. At ₹250 the
 python -m pytest -q backend/tests/test_trust_studio.py::test_deterministic_acceptance_fixture_exact_math
 ```
 
-<details>
-<summary><strong>Sandbox isolation, fault injection and receipt retention</strong></summary>
+### Sandbox isolation and receipts
 
 [Sandbox execution](backend/app/services/trust_sandbox.py) copies the catalog into a disposable SQLite environment, generates a synthetic user and scopes database access to that run. The sandbox is disposed after execution. Model calls can still consume quota.
 
 [Chaos Mode](backend/app/agent/fault_context.py) injects supported failures such as provider unavailability, slow calls, weather failure and checkout changes. It records whether the fault fired, which recovery path ran and whether the task succeeded. A fault marked `not_reached` was never exercised. A safe fallback can still be incomplete.
 
 The [receipt API](backend/app/api/trust_studio.py) scopes sandbox results to their owner and supports HTML export. Sandbox receipts expire after 24 hours. A repeated idempotency key with a different scenario fingerprint is rejected. Ordinary order receipts live with the order and record the checks at placement.
-
-</details>
 
 ### Prompt injection and MCP diagnostics
 
@@ -355,8 +337,7 @@ MCP Explorer exercises the local mounted transport with a temporary identity. It
 
 The [interactive API reference](http://127.0.0.1:8000/docs) exposes request models after local startup. The map below lists paths relative to each prefix. The MCP transport is independent of these REST routes.
 
-<details>
-<summary><strong>Accounts, catalog, checkout and chat</strong></summary>
+### Accounts, ordering and chat
 
 | Prefix | Methods and paths |
 |---|---|
@@ -369,10 +350,7 @@ The [interactive API reference](http://127.0.0.1:8000/docs) exposes request mode
 
 Guests use the join code and the `X-Participant-Token` header for ownership-sensitive operations. Hosts authenticate with the normal bearer token.
 
-</details>
-
-<details>
-<summary><strong>Diagnostics, evaluations and Trust Studio</strong></summary>
+### Diagnostics and Trust Studio
 
 | Prefix | Methods and paths |
 |---|---|
@@ -381,8 +359,6 @@ Guests use the join code and the `X-Participant-Token` header for ownership-sens
 | [Saved evaluations](backend/app/api/evals.py) · `/api/evals` | GET `/summary` and `/runs/{mode}`. |
 | [Trust Studio](backend/app/api/trust_studio.py) · `/api/trust-studio` | GET `/metadata` and `/example`. POST `/randomize`, `/preview-prompt`, `/reference`, `/compare`, `/run`, `/run-stream` and `/chaos`. |
 | Receipt retrieval · `/api/trust-studio` | GET `/receipts/{receipt_id}` and `/receipts/{receipt_id}/export`. |
-
-</details>
 
 ## Verification
 
@@ -409,8 +385,7 @@ The [Vite client](frontend/vite.config.ts) runs on Vercel with [SPA rewrites](fr
 | Database | Local SQLite by default. For persistent hosting configure `DATABASE_URL` with PostgreSQL. The engine normalizes PostgreSQL URLs for psycopg, checks pooled connections on checkout and disables automatic prepared statements for recognized pooled endpoints. |
 | Catalog | Prefer [backend/data](backend/data) when bundled. Otherwise load [twiggy_genie_v1](twiggy_genie_v1). Keep the two dataset copies synchronized. |
 
-<details>
-<summary><strong>Runtime defaults, observability and cleanup</strong></summary>
+### Runtime defaults and maintenance
 
 See [settings](backend/app/config.py) and the [example environment](backend/.env.example). Keep provider keys and database credentials on the server.
 
@@ -432,8 +407,6 @@ Inspect cleanup candidates from the repository root before deleting anything.
 ```bash
 python backend/scripts/cleanup_demo_accounts.py --dry-run --max-age-hours 24
 ```
-
-</details>
 
 ### Deployment checks
 

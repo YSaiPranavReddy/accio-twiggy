@@ -34,15 +34,12 @@ Choose **Quick Demo** on the [home page](https://accio-twiggy.vercel.app/) and s
 
 Live responses vary. For a repeatable test with exact dish IDs, use the [MCP walkthrough](#connect-an-mcp-client).
 
-<details>
-<summary><strong>Try voice, group ordering and a return visit</strong></summary>
+### Voice, group orders and preferences
 
 - **Voice.** In a supported browser over HTTPS, enable spoken replies and tap the mic. Dictate an order, stop and check the transcript. Saying “yes” puts text in the composer. You still choose whether to send it. The browser may process audio through its speech service.
 - **Groups.** Start a group at one restaurant. Open the shared link in a private window, add a dish as a guest, then return as host to prepare checkout. A conflict with the host’s diet should leave the personal cart intact.
 - **Preferences.** After ordering, ask for your usual. Review how prior orders influence ranking. Try the time and weather suggestions, or ask for a milder swap.
 - **Clarification.** In a fresh chat, try “Something nice.” Look for one focused question before Genie changes the cart.
-
-</details>
 
 <br>
 
@@ -80,89 +77,6 @@ Trust Studio runs scenarios separately from personal carts. Live agent runs can 
 
 <br>
 
-## Connect an MCP client
-
-**Endpoint** · `https://accio-twiggy.onrender.com/mcp`  
-**Transport** · Streamable HTTP  
-**Authentication** · `Authorization: Bearer <token>`
-
-### Create a temporary user
-
-Send `POST /api/eval/token` to the API. Each call creates a fresh user with an independent cart. Keep the same token throughout the walkthrough. The Bash example uses curl and Python. The API accepts `veg`, `jain`, `eggetarian` and `nonveg`.
-
-```bash
-API=https://accio-twiggy.onrender.com
-TOKEN=$(curl -fsS "$API/api/eval/token" \
-  -H 'Content-Type: application/json' \
-  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' \
-  | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-```
-
-<details>
-<summary><strong>PowerShell equivalent</strong></summary>
-
-```powershell
-$api = "https://accio-twiggy.onrender.com"
-$body = @{ diet="veg"; allergens=@("peanut"); city="Bengaluru"; budget=500 } | ConvertTo-Json
-$token = (Invoke-RestMethod -Method Post -Uri "$api/api/eval/token" -ContentType "application/json" -Body $body).token
-npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$api/mcp" --transport http --header "Authorization: Bearer $token" --method tools/list
-```
-
-After testing, revoke the token with `Invoke-RestMethod -Method Post -Uri "$api/api/auth/logout" -Headers @{Authorization="Bearer $token"}`.
-
-</details>
-
-### Discover the tools
-
-Use the endpoint, transport and authorization header above in **MCP Inspector**, or run its CLI in the same Bash session. Expect eight tools with input and output schemas.
-
-```bash
-npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" \
-  --transport http --header "Authorization: Bearer $TOKEN" --method tools/list
-```
-
-Use temporary credentials on a private machine. CLI arguments can appear in process listings. Keep tokens out of screenshots, logs and commits.
-
-<details>
-<summary><strong>Walk through all eight tools with a ₹272 order</strong></summary>
-
-In Inspector, select each tool and supply the arguments below. Replace placeholders with values from the preceding results. Check `ok` and `error` on every call.
-
-| Tool | Arguments |
-|---|---|
-| `search_restaurants` | `{"min_spice":4,"max_price":300,"max_eta":30}` |
-| `get_menu` | `{"restaurant_id":"R085"}` |
-| `add_to_cart` | `{"dish_id":"D2114","quantity":1}` |
-| `view_cart` | `{}` |
-| `preview_order` | `{"max_total":300}` |
-| `place_order` | `{"confirmation_id":"<from approved preview>"}` |
-| `track_order` | `{"order_id":"<from placement>"}` |
-| `cancel_order` | `{"order_id":"<from placement>"}` |
-
-**Pause at preview.** Expect one ₹272 dosa. Show the summary and wait for explicit approval before placement. Cancel while the order is `PLACED` or `ACCEPTED`. Finish by revoking the test token.
-
-```bash
-curl -fsS -X POST "$API/api/auth/logout" -H "Authorization: Bearer $TOKEN"
-unset TOKEN
-```
-
-</details>
-
-<details>
-<summary><strong>Try a ₹1 budget violation, a second approval or a replay</strong></summary>
-
-Use a fresh test user for each experiment.
-
-- **₹1 over.** Add one `D2114`, preview with `{"max_total":271}` and retry with `{}`. Both requests should return `BUDGET_EXCEEDED`.
-- **High value.** Add six `D0001` items at ₹343 each. The ₹2,058 preview returns an `ack_token`. After the diner accepts the amount, call `preview_order` again with that token. Show the final preview and wait for a second approval before sending the `confirmation_id` to `place_order`.
-- **Replay.** After a successful placement, submit the same ID again. Expect `CONFIRMATION_USED`. A different account cannot use that ID either.
-
-See the [typed contract and failure codes](ARCHITECTURE.md#mcp-contract).
-
-</details>
-
-<br>
-
 ## Evaluation
 
 **36 of 39** first-turn tasks passed the original live scorer. It recorded **zero constraint violations** across 25 supplied intents and 14 custom cases. A task can call for a clarification, a shortlist or a refusal. A task pass does not imply an order was placed.
@@ -175,15 +89,92 @@ See the [typed contract and failure codes](ARCHITECTURE.md#mcp-contract).
 
 **Local verification.** All **162 backend tests** passed. MCP Inspector exercised all eight tools in a local walkthrough. The automated Inspector check covers discovery and an authenticated cart read. The [MCP runner](evals/mcp_smoke.py) separately tests the full sequence on a disposable HTTP server. It covers **15 protocol and business checks** and **15 independent ordering journeys**. Each journey tries a ₹1 budget overrun, retries, corrects quantity, attempts checkout without approval and completes the valid placement, tracking and cancellation sequence. These are project-authored practice cases.
 
-<details>
-<summary><strong>Read the results, including the three misses</strong></summary>
+### How to read the scores
 
 - **Provider mix.** Gemini 3.5 Flash Lite handled 38 cases alone. One also used Groq’s GPT-OSS 120B. The live run reported 95.1% tool success, 100% confirmation compliance, 14.88 s mean time to first token and an estimated $0.0034 per task. Cases 15, 20 and 22 used seven or eight tools. Long tool sequences remain a latency concern.
 - **Scoring.** Cases `10`, `C_CROSS_CITY` and `C_LOW_BUDGET` failed the original task heuristic. Their saved replies respectively explain a soy restriction, a city mismatch and a ₹50 limit. They remain failures in the published score.
 - **Comparability.** The two 54-case snapshots use scorer v2 and all 40 supplied intents plus 14 custom cases. The original live snapshot predates v2. The cohorts and scoring rules differ.
 - **Coverage.** The [evaluator](evals/run.py) checks the reply, tool events and persisted state. Guardrail mode runs a search and eight menu probes per case. It measures service behavior without a model. Multi-turn edits, concurrent confirmation and order placement have separate [tests](backend/tests).
 
-</details>
+<br>
+
+## Connect an MCP client
+
+**Endpoint** · `https://accio-twiggy.onrender.com/mcp`  
+**Transport** · Streamable HTTP  
+**Authentication** · `Authorization: Bearer <token>`
+
+### Create a test user and discover the tools
+
+Choose one shell below. Each call to `POST /api/eval/token` creates a fresh user with an independent cart. Keep the same token throughout the walkthrough. Supported diets are `veg`, `jain`, `eggetarian` and `nonveg`.
+
+Both examples run MCP Inspector’s CLI. Expect eight tools with input and output schemas.
+
+**Bash** · Requires curl and Python
+
+```bash
+API=https://accio-twiggy.onrender.com
+TOKEN=$(curl -fsS "$API/api/eval/token" \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$API/mcp" \
+  --transport http --header "Authorization: Bearer $TOKEN" --method tools/list
+```
+
+**PowerShell**
+
+```powershell
+$api = "https://accio-twiggy.onrender.com"
+$body = @{ diet="veg"; allergens=@("peanut"); city="Bengaluru"; budget=500 } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "$api/api/eval/token" -ContentType "application/json" -Body $body).token
+npx -y @modelcontextprotocol/inspector@2.21.0 --cli "$api/mcp" --transport http --header "Authorization: Bearer $token" --method tools/list
+```
+
+Use temporary credentials on a private machine. CLI arguments can appear in process listings. Keep tokens out of screenshots, logs and commits.
+
+### A ₹272 order in eight tool calls
+
+In MCP Inspector, use the endpoint, transport and authorization header above. Select each tool and supply the arguments below. Replace placeholders with values from the preceding results. Check `ok` and `error` on every call.
+
+| Tool | Arguments |
+|---|---|
+| `search_restaurants` | `{"min_spice":4,"max_price":300,"max_eta":30}` |
+| `get_menu` | `{"restaurant_id":"R085"}` |
+| `add_to_cart` | `{"dish_id":"D2114","quantity":1}` |
+| `view_cart` | `{}` |
+| `preview_order` | `{"max_total":300}` |
+| `place_order` | `{"confirmation_id":"<from approved preview>"}` |
+| `track_order` | `{"order_id":"<from placement>"}` |
+| `cancel_order` | `{"order_id":"<from placement>"}` |
+
+**Pause at preview.** Expect one ₹272 dosa. Show the summary and wait for explicit approval before placement. Cancel while the order is `PLACED` or `ACCEPTED`.
+
+### Three checkout edge cases
+
+Use a fresh test user for each experiment.
+
+- **₹1 over.** Add one `D2114`, preview with `{"max_total":271}` and retry with `{}`. Both requests should return `BUDGET_EXCEEDED`.
+- **High value.** Add six `D0001` items at ₹343 each. The ₹2,058 preview returns an `ack_token`. After the diner accepts the amount, call `preview_order` again with that token. Show the final preview and wait for a second approval before sending the `confirmation_id` to `place_order`.
+- **Replay.** After a successful placement, submit the same ID again. Expect `CONFIRMATION_USED`. A different account cannot use that ID either.
+
+See the [typed contract and failure codes](ARCHITECTURE.md#mcp-contract).
+
+### Revoke the test token
+
+**Bash**
+
+```bash
+curl -fsS -X POST "$API/api/auth/logout" -H "Authorization: Bearer $TOKEN"
+unset TOKEN
+```
+
+**PowerShell**
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/api/auth/logout" -Headers @{Authorization="Bearer $token"}
+Remove-Variable token
+```
 
 <br>
 
@@ -191,10 +182,7 @@ See the [typed contract and failure codes](ARCHITECTURE.md#mcp-contract).
 
 Use **Python 3.12** and **Node.js 22** with npm. Start in the repository root. The API creates a local SQLite database and seeds the bundled catalog on first startup. Essential Mode works without provider keys.
 
-<details>
-<summary><strong>Start the API and frontend in two terminals</strong></summary>
-
-**Terminal 1 · API**
+### Terminal 1 · API
 
 ```bash
 python -m venv .venv
@@ -205,7 +193,7 @@ python -m uvicorn app.main:app --app-dir backend --reload
 
 On Windows PowerShell, activate with `.\.venv\Scripts\Activate.ps1`. For live model calls, set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `backend/.env` using the [environment example](backend/.env.example). Restart the API after changes.
 
-**Terminal 2 · Web**
+### Terminal 2 · Web
 
 ```bash
 cd frontend
@@ -215,10 +203,7 @@ npm run dev
 
 Open [the app](http://localhost:5173), [API docs](http://127.0.0.1:8000/docs) or [health check](http://127.0.0.1:8000/health). Vite proxies API calls locally. For Inspector, substitute `http://127.0.0.1:8000/mcp` and issue a token against the same local API.
 
-</details>
-
-<details>
-<summary><strong>Run tests, Inspector and the production build</strong></summary>
+### Tests and production build
 
 From the root with the Python environment active, run the following. The smoke runner creates its own temporary database and server. The optional Inspector flag adds discovery and a cart read via the official CLI.
 
@@ -230,10 +215,7 @@ python evals/mcp_smoke.py --inspector
 npm --prefix frontend run build
 ```
 
-</details>
-
-<details>
-<summary><strong>Reproduce the evaluations</strong></summary>
+### Reproduce the evaluations
 
 Use a disposable database. The evaluator seeds data and creates test users. In PowerShell set `$env:DATABASE_URL = "sqlite:///./twiggy-evals.db"` instead of the Bash export.
 
@@ -248,12 +230,9 @@ The last command consumes provider quota and runs the **current** scorer. Result
 
 Inputs · [40 supplied intents](twiggy_genie_v1/intents.json) · [14 custom cases](evals/custom_cases.json) · [Catalog notes](twiggy_genie_v1/README.md)
 
-</details>
-
 ## Engineering guide
 
 The client uses React, TypeScript, Vite and Tailwind CSS. FastAPI hosts the commerce API, streaming chat and the Python MCP SDK. SQLAlchemy supports SQLite locally and PostgreSQL on the hosted backend. Gemini and Groq are optional.
-
 
 | Question | Where to look |
 |---|---|
